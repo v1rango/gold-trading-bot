@@ -1099,8 +1099,8 @@ def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
     monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
     monkeypatch.setattr(scan_runner, "save_state", lambda s, path=None: save_state(s, str(tmp_path / "eurusd_state2.json")))
 
-    # Wide spread -> blocked!
-    monkeypatch.setattr(scan_runner, "get_eurusd_price", lambda: {"price": 1.09240, "bid": 1.09230, "ask": 1.09250, "change_24h": 0.2, "source": "TEST"})
+    # Wide spread (> 2.5 pips) -> blocked!
+    monkeypatch.setattr(scan_runner, "get_eurusd_price", lambda: {"price": 1.09240, "bid": 1.09220, "ask": 1.09250, "change_24h": 0.2, "source": "TEST"})
     bot = MagicMock(spec=TelegramBot)
     bot.get_main_keyboard.return_value = {}
     bot.get_scan_inline_keyboard.return_value = {}
