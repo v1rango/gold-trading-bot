@@ -128,7 +128,7 @@ def send_weekly_report_if_needed(
 
     df5m = None
     try:
-        df5m = get_eurusd_5m(limit=600) if is_fx else get_gold_5m(limit=600)
+        df5m = get_eurusd_5m(limit=1500) if is_fx else get_gold_5m(limit=1500)
     except Exception as e:
         logger.warning(f"Could not fetch 5m bars for weekly report refresh: {e}")
 

@@ -118,7 +118,7 @@ def send_weekly_report(target_chat_id: str | None = None) -> None:
         assert bot is not None
         is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
         sym = "EUR/USD" if is_fx else "XAU/USD"
-        df5m = get_eurusd_5m(400) if is_fx else get_gold_5m(400)
+        df5m = get_eurusd_5m(1500) if is_fx else get_gold_5m(1500)
         stats = generate_live_weekly_stats(symbol=sym, df5m=df5m)
         bot.send_message(format_weekly_report(stats), reply_markup=bot.get_main_keyboard(), chat_id=target_chat_id)
         logger.info("Weekly report sent.")

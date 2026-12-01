@@ -227,9 +227,11 @@ def _evaluate_open_signals(
         max_fav_pips = float(sig.get("max_profit_pips") or 0.0)
         max_adv_pips = float(sig.get("max_dd_pips") or 0.0)
 
-        outcome = "OPEN"
-        be_outcome = "OPEN"
-        hit_1r = bool(sig.get("alerted_1r", False))
+        prev_auto = sig.get("auto_outcome", "OPEN")
+        prev_be = sig.get("be_outcome", "OPEN")
+        outcome = prev_auto
+        be_outcome = prev_be
+        hit_1r = bool(sig.get("alerted_1r", False)) or prev_be == "BE_HIT"
         for _, bar in sub.iterrows():
             hi = float(bar["high"])
             lo = float(bar["low"])

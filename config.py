@@ -63,6 +63,8 @@ EURUSD_DEDUP_MINUTES     = 30    # Min gap between same-direction EUR/USD signal
 EURUSD_MAX_SPREAD_PIPS   = 2.5   # Block entries when spread > 2.5 pips (OANDA retail normal ~1.4-1.8)
 EURUSD_NEWS_BEFORE_MIN   = 30    # Block entries 30m before High-impact EUR/USD news
 EURUSD_NEWS_AFTER_MIN    = 30    # Block entries 30m after High-impact EUR/USD news
+EURUSD_MAX_DAILY_LOSS_R  = 2.0   # Daily circuit breaker: stop new signals at -2.0R realized
+EURUSD_MAX_DAILY_SL      = 2     # Daily circuit breaker: stop new signals after 2 SL hits
 EURUSD_STATE_FILE        = "state_eurusd.json"
 
 # ===== Timezone =====

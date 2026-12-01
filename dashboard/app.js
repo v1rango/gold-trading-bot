@@ -420,6 +420,7 @@ function renderBotSnapshot() {
 
   renderNews(dashboardData.news || []);
   renderBotSignals(dashboardData.signals || []);
+  if (typeof window._recalcLot === "function") window._recalcLot();
 }
 
 function renderNews(news) {
@@ -951,18 +952,26 @@ function setupLotCalculator() {
   const bal = document.getElementById("calc-balance");
   const rPct = document.getElementById("calc-risk-pct");
   const sl = document.getElementById("calc-sl-dist");
+  const unitBadge = document.getElementById("calc-unit-badge");
+  const slLabel = document.getElementById("calc-sl-label");
 
   const recalc = () => {
+    const inst = getActiveInstrument();
+    if (unitBadge) unitBadge.textContent = inst.isFx ? "Pip $10" : "100oz";
+    if (slLabel) slLabel.textContent = inst.isFx ? "استاپ (pips)" : "استاپ $";
+
     const b = Math.max(0, Number(bal.value) || 0);
     const p = Math.max(0, Number(rPct.value) || 0);
     const s = Math.max(0.1, Number(sl.value) || 0.1);
     const riskUsd = b * (p / 100);
-    const lot = riskUsd / (s * 100);
+    const valuePerUnitPerLot = inst.isFx ? 10 : 100;
+    const lot = riskUsd / (s * valuePerUnitPerLot);
     document.getElementById("calc-lot-out").textContent = lot.toFixed(2);
     document.getElementById("calc-risk-usd").textContent = `$${riskUsd.toFixed(2)}`;
     document.getElementById("calc-tp2-usd").textContent = `+$${(riskUsd * 2).toFixed(2)}`;
   };
 
+  window._recalcLot = recalc;
   [bal, rPct, sl].forEach((el) => el.addEventListener("input", recalc));
   recalc();
 }

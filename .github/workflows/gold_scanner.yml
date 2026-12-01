@@ -32,6 +32,9 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    concurrency:
+      group: market-scanner-state
+      cancel-in-progress: false
     outputs:
       should_deploy: ${{ steps.market_scan.outputs.should_deploy }}
     steps:
@@ -85,7 +88,7 @@ jobs:
           elif [ "${{ github.event.schedule }}" = "30 20 * * 1-5" ]; then
             python scan_once.py --sleep
           else
-            python scan_once.py
+            python scan_once.py --auto
           fi
 
       - name: Save scanner state & dashboard history

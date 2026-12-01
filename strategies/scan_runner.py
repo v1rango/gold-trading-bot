@@ -10,6 +10,8 @@ from config import (
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
+    EURUSD_MAX_DAILY_LOSS_R,
+    EURUSD_MAX_DAILY_SL,
     EURUSD_MAX_SPREAD_PIPS,
     EURUSD_NEWS_AFTER_MIN,
     EURUSD_NEWS_BEFORE_MIN,
@@ -21,13 +23,13 @@ from data.eurusd import (
     get_eurusd_15m,
     get_eurusd_1h,
     get_eurusd_30m,
-    get_eurusd_4h,
     get_eurusd_5m,
     get_eurusd_price,
 )
 from data.gold import (
     get_gold_4h, get_gold_1h, get_gold_30m, get_gold_15m, get_gold_5m, get_gold_price,
 )
+from strategies.backtester import resample_ohlcv
 from strategies.eurusd_engine import (
     can_send_eurusd_signal,
     get_eurusd_htf_bias,
@@ -38,12 +40,12 @@ from strategies.indicators import calculate_indicators
 from strategies.multi_engine import (
     scan_all_engines, load_state, save_state, can_send_signal, record_signal, get_htf_bias,
 )
-from strategies.risk_guard import assess_market_risk
+from strategies.risk_guard import assess_market_risk, check_daily_loss_guard
 from bot.telegram_bot import TelegramBot
 from bot.formatter import (
     format_signal, format_manual_status, format_wakeup_message, format_lifecycle_event,
 )
-from data.dashboard_export import export_dashboard_snapshot, get_economic_calendar
+from data.dashboard_export import _load_history, export_dashboard_snapshot, get_economic_calendar
 
 logger = logging.getLogger("scanner")
 _STATE_LOCK = threading.Lock()
@@ -101,12 +103,21 @@ def run_gold_scan(
         emitted_signals = []
 
         for sig in candidates:
+            same_bar_dup = bool(
+                sig.candle_ts and state.get("last_engine_bar", {}).get(sig.strategy_name) == sig.candle_ts
+            )
             if is_manual:
-                allowed, skip_msg = True, ""
+                allowed = not same_bar_dup
+                skip_msg = f"تکراری برای کندل {sig.candle_ts}" if same_bar_dup else ""
             else:
                 allowed, skip_msg = can_send_signal(sig, state)
 
             if not allowed:
+                if is_manual:
+                    preview_msg = "📋 *پیش‌نمایش اسکن دستی (قبلاً ثبت شده):*\n\n" + format_signal(sig, price, risk_info=risk_info)
+                    bot.send_message(preview_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+                    sent_any = True
+                    break
                 logger.info(f"Skipped {sig.strategy_name} ({sig.direction}): {skip_msg}")
                 continue
 
@@ -120,8 +131,7 @@ def run_gold_scan(
             msg = format_signal(sig, price, risk_info=risk_info)
             if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id):
                 state["last_signal_num"] = next_num
-                if not is_manual:
-                    record_signal(sig, state)
+                record_signal(sig, state)
                 emitted_signals.append(sig)
                 sent_any = True
                 if is_manual:
@@ -170,13 +180,17 @@ def run_eurusd_scan(
     state: Optional[dict] = None,
     now: Optional[datetime] = None,
 ) -> None:
-    """Fetch 4H/1H/30M/15M/5M Spot EUR/USD data, enforce blocking risk guard, scan engines, and alert Telegram."""
-    df4h  = calculate_indicators(get_eurusd_4h())
-    df1h  = calculate_indicators(get_eurusd_1h())
-    df30m = calculate_indicators(get_eurusd_30m())
-    df15m = calculate_indicators(get_eurusd_15m())
-    df5m  = calculate_indicators(get_eurusd_5m())
-    price = get_eurusd_price()
+    """Fetch 1H/30M/15M/5M Spot EUR/USD data, enforce blocking risk & daily-loss guards, scan engines, and alert Telegram."""
+    raw_1h = get_eurusd_1h()
+    df1h   = calculate_indicators(raw_1h)
+    try:
+        df4h = calculate_indicators(resample_ohlcv(raw_1h, "4h"))
+    except Exception:
+        df4h = None
+    df30m  = calculate_indicators(get_eurusd_30m())
+    df15m  = calculate_indicators(get_eurusd_15m())
+    df5m   = calculate_indicators(get_eurusd_5m())
+    price  = get_eurusd_price()
 
     htf_dir, htf_text = get_eurusd_htf_bias(df1h)
     htf_bias = {"BUY": "BULLISH", "SELL": "BEARISH"}.get(htf_dir, "NEUTRAL")
@@ -204,6 +218,19 @@ def run_eurusd_scan(
         block_on_warning=True,
     )
 
+    daily_blocked, daily_reason = False, ""
+    try:
+        hist_signals = _load_history().get("signals", [])
+        daily_blocked, daily_reason = check_daily_loss_guard(
+            hist_signals,
+            symbol="EUR/USD",
+            max_daily_loss_r=EURUSD_MAX_DAILY_LOSS_R,
+            max_daily_sl=EURUSD_MAX_DAILY_SL,
+            now_utc=now_utc,
+        )
+    except Exception:
+        pass
+
     if not ENABLE_EURUSD_SIGNALS:
         candidates = []
         reason = "سیگنال‌دهی EUR/USD موقتاً غیرفعال است"
@@ -212,6 +239,10 @@ def run_eurusd_scan(
         candidates = []
         reason = f"ورود مسدود شد: {risk_info['block_reason']}"
         logger.info(f"EUR/USD scan blocked by risk guard: {risk_info['block_reason']}")
+    elif daily_blocked:
+        candidates = []
+        reason = daily_reason
+        logger.info(f"EUR/USD scan halted by daily loss guard: {daily_reason}")
     else:
         candidates, htf_text, reason = scan_eurusd_engines(
             df1h, df30m, df15m, df5m, live_price=price["price"], now_utc=now_utc,
@@ -241,12 +272,23 @@ def run_eurusd_scan(
         emitted_signals = []
 
         for sig in candidates:
+            session_key = getattr(sig, "session_key", "")
+            same_bar_dup = bool(
+                (sig.candle_ts and state.get("last_engine_bar", {}).get(sig.strategy_name) == sig.candle_ts)
+                or (session_key and session_key in state.get("fired_sessions", []))
+            )
             if is_manual:
-                allowed, skip_msg = True, ""
+                allowed = not same_bar_dup
+                skip_msg = "قبلاً در این کندل/سشن ثبت شده است" if same_bar_dup else ""
             else:
                 allowed, skip_msg = can_send_eurusd_signal(sig, state, now_utc=now_utc)
 
             if not allowed:
+                if is_manual:
+                    preview_msg = "📋 *پیش‌نمایش اسکن دستی (قبلاً ثبت شده):*\n\n" + format_signal(sig, price, risk_info=risk_info)
+                    bot.send_message(preview_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+                    sent_any = True
+                    break
                 logger.info(f"Skipped EUR/USD {sig.strategy_name} ({sig.direction}): {skip_msg}")
                 continue
 
@@ -260,8 +302,7 @@ def run_eurusd_scan(
             msg = format_signal(sig, price, risk_info=risk_info)
             if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id):
                 state["last_signal_num"] = next_num
-                if not is_manual:
-                    record_eurusd_signal(sig, state, now_utc=now_utc)
+                record_eurusd_signal(sig, state, now_utc=now_utc)
                 emitted_signals.append(sig)
                 sent_any = True
                 if is_manual:
