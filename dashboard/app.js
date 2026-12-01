@@ -482,7 +482,10 @@ function renderBotSignals(signals) {
 
       let autoTag = "";
       if (s.auto_outcome === "TP_HIT") autoTag = `<span class="tag tag-bull mono">TP</span>`;
-      if (s.auto_outcome === "SL_HIT") autoTag = `<span class="tag tag-bear mono">SL</span>`;
+      if (s.auto_outcome === "SL_HIT") {
+        const peakTxt = s.max_profit_pips > 0 ? ` (+${Number(s.max_profit_pips).toFixed(1)}p)` : "";
+        autoTag = `<span class="tag tag-bear mono">SL${peakTxt}</span>`;
+      }
 
       const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";
       const loggedTag = loggedIds.has(s.id) ? `<span class="tag tag-muted">ثبت‌شده</span>` : "";

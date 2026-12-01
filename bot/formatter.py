@@ -232,8 +232,17 @@ def format_daily_summary(market_price: dict, news: list, symbol: str = "XAU/USD"
     )
 
 
+def _lot_usd_line(pips: float, is_fx: bool) -> str:
+    usd_per_pip_per_lot = 10.0 if is_fx else 100.0
+    parts = [
+        f"`{lot:.2f}`: `+${pips * lot * usd_per_pip_per_lot:.2f}`"
+        for lot in (0.01, 0.02, 0.03)
+    ]
+    return "  • " + "  |  ".join(parts)
+
+
 def format_lifecycle_event(ev: dict) -> str:
-    """Format TP_HIT / SL_HIT / BREAKEVEN_1R follow-up alerts for previously emitted signals."""
+    """Format TP_HIT / SL_HIT / BREAKEVEN_1R follow-up alerts with MFE/MAE & lot USD info."""
     ev_type = ev.get("type", "")
     sig = ev.get("signal", {})
     direction = sig.get("direction", "")
@@ -244,6 +253,8 @@ def format_lifecycle_event(ev: dict) -> str:
     sym = sig.get("symbol", "XAU/USD")
     decimals = int(sig.get("decimals", 5 if sym == "EUR/USD" else 2))
     is_fx = sym == "EUR/USD" or decimals >= 4
+    pip_size = 0.0001 if is_fx else 1.0
+    unit_lbl = "pips" if is_fx else "$"
     ts_line = (
         f"📅 زمان: `{sig['timestamp_tehran']}`\n"
         if sig_num is None and sig.get("timestamp_tehran")
@@ -258,22 +269,53 @@ def format_lifecycle_event(ev: dict) -> str:
     sl_str = _format_price(sl, decimals, is_fx)
     tp_str = _format_price(tp, decimals, is_fx)
 
+    max_pips = sig.get("max_profit_pips")
+    max_r = sig.get("max_profit_r")
+    dd_pips = sig.get("max_dd_pips")
+    dd_r = sig.get("max_dd_r")
+
     if ev_type == "TP_HIT":
+        tp_pips = abs(tp - entry) / pip_size
+        lot_block = (
+            f"\n💵 *سود تارگت (`+{tp_pips:.1f} {unit_lbl}`):*\n"
+            f"{_lot_usd_line(tp_pips, is_fx)}\n"
+        )
+        mae_line = (
+            f"📉 بیشترین افت قبل از تارگت: `-{float(dd_pips):.1f} {unit_lbl}` (`-{float(dd_r or 0):.2f}R`)\n"
+            if dd_pips is not None
+            else ""
+        )
         return (
             f"🎯 *تارگت {num_label} تاچ شد!* (`{dir_fa}`)\n"
             f"────────────────────\n"
             f"{ts_line}"
             f"⚙️ استراتژی: `{strat}`\n"
             f"💰 ورود: `{e_str}` ➔ 🟩 تارگت: `{tp_str}` (`1:{rr:.1f}`)\n"
+            f"{lot_block}"
+            f"{mae_line}"
             f"🕐 `{_now()}`"
         )
     if ev_type == "SL_HIT":
+        sl_pips = abs(entry - sl) / pip_size
+        mfe_block = ""
+        if max_pips is not None:
+            mp = float(max_pips)
+            mr = float(max_r or 0.0)
+            if mp > 0:
+                mfe_block = (
+                    f"\n📊 *بیشترین سود قبل از استاپ:* `+{mp:.1f} {unit_lbl}` (`+{mr:.2f}R`)\n"
+                    f"💵 معادل سود لات قبل برگشت:\n"
+                    f"{_lot_usd_line(mp, is_fx)}\n"
+                )
+            else:
+                mfe_block = f"\n📊 *بیشترین سود قبل از استاپ:* `0.0 {unit_lbl}` _(مستقیم به سمت استاپ رفت)_\n"
         return (
             f"🛑 *استاپ {num_label} تاچ شد* (`{dir_fa}`)\n"
             f"────────────────────\n"
             f"{ts_line}"
             f"⚙️ استراتژی: `{strat}`\n"
-            f"💰 ورود: `{e_str}` ➔ 🛑 استاپ: `{sl_str}`\n"
+            f"💰 ورود: `{e_str}` ➔ 🛑 استاپ: `{sl_str}` (`-{sl_pips:.1f} {unit_lbl}`)\n"
+            f"{mfe_block}"
             f"🕐 `{_now()}`"
         )
     return (
@@ -334,6 +376,13 @@ def format_weekly_report(stats: dict) -> str:
             f"{stats.get('raw_tp_count', 0)} تارگت / {stats.get('raw_sl_count', 0)} استاپ_"
         )
 
+    mfe_line = ""
+    if stats.get("avg_sl_mfe_pips") is not None:
+        mfe_line = (
+            f"\n🔍 _میانگین بیشترین سود استاپ‌ها قبل برگشت: "
+            f"+{stats['avg_sl_mfe_pips']:.1f} {unit_lbl} (حداکثر +{stats['max_sl_mfe_pips']:.1f})_"
+        )
+
     return (
         f"📈 *گزارش هفتگی سیگنال‌ها — {asset_fa}*\n"
         f"📅 `{stats.get('start_tehran', '--')}` تا `{stats.get('end_tehran', '--')}` (`{stats.get('week_key', '')}`)\n"
@@ -343,7 +392,8 @@ def format_weekly_report(stats: dict) -> str:
         f"  🏆 وین‌ریت: `{wr:.1f}%`  |  📐 خالص: `{net_pips:+.1f} {unit_lbl}` (`{net_r:+.2f}R`)\n\n"
         f"💵 *شبیه‌سازی سود و ضرر دلاری (با ریسک‌فری در 1R):*\n"
         f"{lot_lines}"
-        f"{raw_line}\n"
+        f"{raw_line}"
+        f"{mfe_line}\n"
         f"────────────────────\n"
         f"🕐 `{_now()}`"
     )

@@ -1257,6 +1257,79 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     assert len(sent) == 2  # no duplicates!
 
 
+def test_mfe_mae_tracking_in_sl_and_tp_messages():
+    # Signal goes +12.0 pips in profit before reversing to SL (-10.0 pips)
+    idx = pd.DatetimeIndex(["2026-12-01 10:05:00", "2026-12-01 10:10:00"])
+    df5 = pd.DataFrame(
+        {
+            "open": [1.09200, 1.09310],
+            "high": [1.09320, 1.09315],  # +12.0 pips peak!
+            "low": [1.09180, 1.09090],   # hits SL (1.09100) on bar 2
+            "close": [1.09310, 1.09095],
+        },
+        index=idx,
+    )
+    sigs = [
+        {
+            "id": "mfe_sl_1",
+            "symbol": "EUR/USD",
+            "decimals": 5,
+            "signal_num": 7,
+            "timestamp_utc": "2026-12-01T10:00:00Z",
+            "direction": "BUY",
+            "strategy_name": "پولبک روند + VWAP (5M)",
+            "entry": 1.09200,
+            "stop_loss": 1.09100,
+            "take_profit": 1.09350,
+            "rr_ratio": 1.5,
+            "auto_outcome": "OPEN",
+        }
+    ]
+    evs = dashboard_export._evaluate_open_signals(sigs, df5, active_symbol="EUR/USD")
+    assert sigs[0]["auto_outcome"] == "SL_HIT"
+    assert sigs[0]["max_profit_pips"] == 12.0
+    assert sigs[0]["max_profit_r"] == 1.2
+    sl_ev = next(e for e in evs if e["type"] == "SL_HIT")
+    sl_msg = format_lifecycle_event(sl_ev)
+    assert "+12.0 pips" in sl_msg
+    assert "+$1.20" in sl_msg and "+$2.40" in sl_msg and "+$3.60" in sl_msg
+
+    # Winning trade that dipped -4.0 pips before hitting TP (+15.0 pips)
+    df5_tp = pd.DataFrame(
+        {
+            "open": [1.09200, 1.09170],
+            "high": [1.09210, 1.09360],
+            "low": [1.09160, 1.09170],   # -4.0 pips MAE before TP
+            "close": [1.09170, 1.09355],
+        },
+        index=idx,
+    )
+    sigs_tp = [
+        {
+            "id": "mfe_tp_1",
+            "symbol": "EUR/USD",
+            "decimals": 5,
+            "signal_num": 8,
+            "timestamp_utc": "2026-12-01T10:00:00Z",
+            "direction": "BUY",
+            "strategy_name": "پولبک روند + VWAP (5M)",
+            "entry": 1.09200,
+            "stop_loss": 1.09100,
+            "take_profit": 1.09350,
+            "rr_ratio": 1.5,
+            "auto_outcome": "OPEN",
+        }
+    ]
+    evs_tp = dashboard_export._evaluate_open_signals(sigs_tp, df5_tp, active_symbol="EUR/USD")
+    assert sigs_tp[0]["auto_outcome"] == "TP_HIT"
+    assert sigs_tp[0]["max_dd_pips"] == 4.0
+    tp_msg = format_lifecycle_event(evs_tp[0])
+    assert "+15.0 pips" in tp_msg
+    assert "+$1.50" in tp_msg and "+$4.50" in tp_msg
+    assert "-4.0 pips" in tp_msg
+
+
+
 
 
 

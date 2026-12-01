@@ -81,6 +81,7 @@ def compute_weekly_stats(
     gross_profit_pips = 0.0
     gross_loss_pips = 0.0
     net_r = 0.0
+    sl_mfe_list: List[float] = []
     trade_lines: List[Dict[str, Any]] = []
 
     for s in weekly_sigs:
@@ -94,6 +95,8 @@ def compute_weekly_stats(
             raw_tp_count += 1
         elif raw_out == "SL_HIT":
             raw_sl_count += 1
+            if s.get("max_profit_pips") is not None:
+                sl_mfe_list.append(float(s["max_profit_pips"]))
 
         out = s.get("be_outcome") if (use_be_outcome and s.get("be_outcome")) else raw_out
         tp_pips = abs(tp - entry) / pip_size
@@ -144,6 +147,9 @@ def compute_weekly_stats(
     start_tehran = week_start.astimezone(TIMEZONE).strftime("%Y/%m/%d")
     end_tehran = now.astimezone(TIMEZONE).strftime("%Y/%m/%d")
 
+    avg_sl_mfe_pips = round(sum(sl_mfe_list) / len(sl_mfe_list), 1) if sl_mfe_list else None
+    max_sl_mfe_pips = round(max(sl_mfe_list), 1) if sl_mfe_list else None
+
     return {
         "symbol": symbol,
         "week_key": week_key,
@@ -161,6 +167,8 @@ def compute_weekly_stats(
         "gross_loss_pips": round(gross_loss_pips, 1),
         "net_pips": round(net_pips, 1),
         "net_r": round(net_r, 2),
+        "avg_sl_mfe_pips": avg_sl_mfe_pips,
+        "max_sl_mfe_pips": max_sl_mfe_pips,
         "lot_breakdown": lot_breakdown,
         "trades": trade_lines,
     }

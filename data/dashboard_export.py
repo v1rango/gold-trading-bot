@@ -221,10 +221,15 @@ def _evaluate_open_signals(
         direction = sig.get("direction")
         risk_dist = abs(entry - sl)
         be_1r = (entry + risk_dist) if direction == "BUY" else (entry - risk_dist)
+        is_fx = sig.get("symbol", "XAU/USD") == "EUR/USD" or int(sig.get("decimals", 2)) >= 4
+        pip_size = 0.0001 if is_fx else 1.0
+
+        max_fav_pips = float(sig.get("max_profit_pips") or 0.0)
+        max_adv_pips = float(sig.get("max_dd_pips") or 0.0)
 
         outcome = "OPEN"
         be_outcome = "OPEN"
-        hit_1r = False
+        hit_1r = bool(sig.get("alerted_1r", False))
         for _, bar in sub.iterrows():
             hi = float(bar["high"])
             lo = float(bar["low"])
@@ -232,10 +237,16 @@ def _evaluate_open_signals(
                 if be_outcome == "OPEN" and hit_1r and lo <= entry:
                     be_outcome = "BE_HIT"
                 if lo <= sl:
+                    max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
                     outcome = "SL_HIT"
                     if be_outcome == "OPEN":
                         be_outcome = "SL_HIT"
                     break
+                fav_price = min(hi, tp) if hi >= tp else hi
+                if fav_price > entry:
+                    max_fav_pips = max(max_fav_pips, (fav_price - entry) / pip_size)
+                if lo < entry:
+                    max_adv_pips = max(max_adv_pips, (entry - lo) / pip_size)
                 if hi >= tp:
                     outcome = "TP_HIT"
                     if be_outcome == "OPEN":
@@ -247,10 +258,16 @@ def _evaluate_open_signals(
                 if be_outcome == "OPEN" and hit_1r and hi >= entry:
                     be_outcome = "BE_HIT"
                 if hi >= sl:
+                    max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
                     outcome = "SL_HIT"
                     if be_outcome == "OPEN":
                         be_outcome = "SL_HIT"
                     break
+                fav_price = max(lo, tp) if lo <= tp else lo
+                if fav_price < entry:
+                    max_fav_pips = max(max_fav_pips, (entry - fav_price) / pip_size)
+                if hi > entry:
+                    max_adv_pips = max(max_adv_pips, (hi - entry) / pip_size)
                 if lo <= tp:
                     outcome = "TP_HIT"
                     if be_outcome == "OPEN":
@@ -259,6 +276,11 @@ def _evaluate_open_signals(
                 if risk_dist > 0 and lo <= be_1r:
                     hit_1r = True
 
+        risk_pips = risk_dist / pip_size if risk_dist > 0 else 0.0
+        sig["max_profit_pips"] = round(max_fav_pips, 1)
+        sig["max_profit_r"] = round(max_fav_pips / risk_pips, 2) if risk_pips > 0 else 0.0
+        sig["max_dd_pips"] = round(max_adv_pips, 1)
+        sig["max_dd_r"] = round(max_adv_pips / risk_pips, 2) if risk_pips > 0 else 0.0
         sig["auto_outcome"] = outcome
         sig["be_outcome"] = be_outcome
         if outcome in ("TP_HIT", "SL_HIT"):
