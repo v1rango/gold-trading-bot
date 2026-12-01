@@ -6,7 +6,7 @@ import threading
 import time
 import requests
 import logging
-from typing import Callable, Union, List
+from typing import Callable, Optional, Union, List
 
 from bot.telegram_bot import redact_secrets
 from config import ENABLE_EURUSD_SIGNALS, ENABLE_GOLD_SIGNALS
@@ -16,7 +16,8 @@ logger = logging.getLogger("listener")
 
 
 def start_listener(token: str, chat_ids: Union[str, List[str]],
-                   on_scan_request: Callable, on_summary_request: Callable):
+                   on_scan_request: Callable, on_summary_request: Callable,
+                   on_weekly_report: Optional[Callable] = None):
     """
     Continuous polling loop for incoming Telegram buttons and messages.
     Runs in a dedicated background thread and supports multiple authorized users.
@@ -96,16 +97,24 @@ def start_listener(token: str, chat_ids: Union[str, List[str]],
                             kwargs={"target_chat_id": sender_id},
                             daemon=True,
                         ).start()
+                    elif text in ("📈 گزارش هفتگی", "/report", "/weekly") and on_weekly_report is not None:
+                        logger.info(f"Received weekly report request from {sender_id}")
+                        threading.Thread(
+                            target=on_weekly_report,
+                            kwargs={"target_chat_id": sender_id},
+                            daemon=True,
+                        ).start()
                     elif text in ("/start", "ℹ️ راهنما", "/help"):
                         is_fx_only = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
                         scan_btn = "🔍 همین الان اسکن کن (EUR/USD)" if is_fx_only else "🔍 همین الان اسکن کن (طلا)"
                         welcome_text = (
                             "👋 *به ربات سیگنال یورو/دلار (EUR/USD) خوش آمدید!*\n"
-                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            "────────────────────\n"
                             "این ربات در سشن‌های فعال لندن و نیویورک هر ۵ دقیقه بازار EUR/USD را با ۲ موتور هم‌راستا با روند H1 و VWAP اسکن می‌کند.\n\n"
-                            "🔘 *دکمه‌های اختصاصی:*\n"
-                            f"• با زدن دکمه *«{scan_btn}»* وضعیت لحظه‌ای و سیگنال فوری دریافت می‌کنید.\n"
-                            "• با زدن *«📊 خلاصه وضعیت بازار»* تغییرات ۲۴ ساعته و اخبار مهم یورو/دلار را می‌بینید."
+                            "🔘 *دکمه‌ها:*\n"
+                            f"• *{scan_btn}* — وضعیت لحظه‌ای و سیگنال فوری\n"
+                            "• *📊 خلاصه وضعیت بازار* — تغییرات ۲۴ ساعته و اخبار مهم\n"
+                            "• *📈 گزارش هفتگی* — تعداد تارگت/استاپ و سود دلاری لات `0.01/0.02/0.03`"
                             if is_fx_only
                             else "👋 *به ربات سیگنال خوش آمدید!*"
                         )
@@ -116,7 +125,8 @@ def start_listener(token: str, chat_ids: Union[str, List[str]],
                             "reply_markup": {
                                 "keyboard": [
                                     [{"text": scan_btn}],
-                                    [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "ℹ️ راهنما"}]
+                                    [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "📈 گزارش هفتگی"}],
+                                    [{"text": "ℹ️ راهنما"}],
                                 ],
                                 "resize_keyboard": True,
                                 "persistent": True

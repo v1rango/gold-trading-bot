@@ -181,9 +181,14 @@ def _to_naive_utc(ts: Any) -> Optional[pd.Timestamp]:
         return None
 
 
-def _evaluate_open_signals(signals: List[dict], df5m: Optional[pd.DataFrame]) -> List[dict]:
+def _evaluate_open_signals(
+    signals: List[dict],
+    df5m: Optional[pd.DataFrame],
+    active_symbol: Optional[str] = None,
+) -> List[dict]:
     """
     Check 5m OHLC candles since each signal to detect TP_HIT, SL_HIT, or 1R breakeven.
+    Also records `be_outcome` (simulating SL moved to entry after +1R) for weekly reporting.
     Returns newly triggered lifecycle events for open signals only.
     """
     events: List[dict] = []
@@ -196,7 +201,10 @@ def _evaluate_open_signals(signals: List[dict], df5m: Optional[pd.DataFrame]) ->
     df_eval = df_eval.sort_values("_utc")
 
     for sig in signals:
+        if active_symbol is not None and sig.get("symbol", "XAU/USD") != active_symbol:
+            continue
         if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT"):
+            sig.setdefault("be_outcome", sig["auto_outcome"])
             continue
         sig_utc = _to_naive_utc(sig.get("timestamp_utc"))
         if sig_utc is None:
@@ -215,30 +223,44 @@ def _evaluate_open_signals(signals: List[dict], df5m: Optional[pd.DataFrame]) ->
         be_1r = (entry + risk_dist) if direction == "BUY" else (entry - risk_dist)
 
         outcome = "OPEN"
+        be_outcome = "OPEN"
         hit_1r = False
         for _, bar in sub.iterrows():
             hi = float(bar["high"])
             lo = float(bar["low"])
             if direction == "BUY":
+                if be_outcome == "OPEN" and hit_1r and lo <= entry:
+                    be_outcome = "BE_HIT"
                 if lo <= sl:
                     outcome = "SL_HIT"
+                    if be_outcome == "OPEN":
+                        be_outcome = "SL_HIT"
                     break
                 if hi >= tp:
                     outcome = "TP_HIT"
+                    if be_outcome == "OPEN":
+                        be_outcome = "TP_HIT"
                     break
                 if risk_dist > 0 and hi >= be_1r:
                     hit_1r = True
             elif direction == "SELL":
+                if be_outcome == "OPEN" and hit_1r and hi >= entry:
+                    be_outcome = "BE_HIT"
                 if hi >= sl:
                     outcome = "SL_HIT"
+                    if be_outcome == "OPEN":
+                        be_outcome = "SL_HIT"
                     break
                 if lo <= tp:
                     outcome = "TP_HIT"
+                    if be_outcome == "OPEN":
+                        be_outcome = "TP_HIT"
                     break
                 if risk_dist > 0 and lo <= be_1r:
                     hit_1r = True
 
         sig["auto_outcome"] = outcome
+        sig["be_outcome"] = be_outcome
         if outcome in ("TP_HIT", "SL_HIT"):
             events.append({"type": outcome, "signal": dict(sig)})
         elif hit_1r and not sig.get("alerted_1r"):
@@ -324,7 +346,7 @@ def export_dashboard_snapshot(
         signals.insert(0, entry)
         existing_ids.add(sig_id)
 
-    lifecycle_events = _evaluate_open_signals(signals, df5m)
+    lifecycle_events = _evaluate_open_signals(signals, df5m, active_symbol=symbol)
     signals = signals[:MAX_SIGNALS_KEEP]
 
     news = news_items if news_items is not None else _fetch_economic_news(history.get("news"))

@@ -7,6 +7,7 @@ on:
     - cron: '35,40,45,50,55 6 * * 1-5'   # 10:05 - 10:25 AM Tehran -> Scan
     - cron: '*/5 7-19 * * 1-5'           # 10:30 AM - 23:25 PM Tehran -> Scan every 5 min
     - cron: '0,5,10,15,20,25 20 * * 1-5' # 23:30 - 23:55 PM Tehran -> Scan
+    - cron: '2 19 * * 5'                 # Friday 22:32 PM Tehran -> Weekly Performance Report
     - cron: '30 20 * * 1-5'              # 00:00 AM Tehran -> Goodnight / Sleep
 
   # Triggered by cron-job.org every 5 minutes (auto_cron) OR manually via GitHub UI!
@@ -21,6 +22,7 @@ on:
           - auto_cron
           - wakeup
           - sleep
+          - weekly_report
 
 permissions:
   contents: read
@@ -71,11 +73,15 @@ jobs:
               python scan_once.py --wakeup
             elif [ "${{ inputs.mode }}" = "sleep" ]; then
               python scan_once.py --sleep
+            elif [ "${{ inputs.mode }}" = "weekly_report" ]; then
+              python scan_once.py --weekly-report
             else
               python scan_once.py --manual
             fi
           elif [ "${{ github.event.schedule }}" = "30 6 * * 1-5" ]; then
             python scan_once.py --wakeup
+          elif [ "${{ github.event.schedule }}" = "2 19 * * 5" ]; then
+            python scan_once.py --weekly-report
           elif [ "${{ github.event.schedule }}" = "30 20 * * 1-5" ]; then
             python scan_once.py --sleep
           else

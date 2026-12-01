@@ -72,16 +72,16 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
                   "✅ خوب"        if prob >= 65 else
                   "⚠️ متوسط")
 
-    # Checks breakdown
+    # Checks breakdown (clean compact list)
     checks_text = ""
     for c in sig.checks:
         icon = "✅" if c.passed else "❌"
-        checks_text += f"  {icon} *{c.name}:* {c.detail}\n"
+        checks_text += f"  {icon} *{_clean_md_text(c.name)}:* {_clean_md_text(c.detail)}\n"
 
     # 24h price info
     chg = market_price.get("change_24h", 0.0)
     chg_e = "📈" if chg >= 0 else "📉"
-    src = market_price.get("source", sym)
+    src = _clean_md_text(market_price.get("source", sym))
 
     risk_lines = ""
     if risk_info:
@@ -92,35 +92,30 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
             else:
                 risk_lines += f"📏 اسپرد لحظه‌ای: `${risk_info['spread']:.2f}`\n"
         if risk_info.get("spread_warning"):
-            risk_lines += f"{risk_info['spread_warning']}\n"
+            risk_lines += f"{_clean_md_text(risk_info['spread_warning'])}\n"
         if risk_info.get("news_warning"):
-            risk_lines += f"{risk_info['news_warning']}\n"
+            risk_lines += f"{_clean_md_text(risk_info['news_warning'])}\n"
 
     sig_num = getattr(sig, "signal_num", None)
     num_tag = f" #{sig_num}" if sig_num is not None else ""
 
     return (
         f"{dir_emoji} *سیگنال {asset_fa}{num_tag} — {dir_text}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت لحظه‌ای: `{_format_price(market_price['price'], decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n"
-        f"📡 منبع دقیق: `{src}`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎯 نقطه ورود:   `{_format_price(entry, decimals, is_fx)}`\n"
-        f"{'🟩' if is_buy else '🟥'} حد سود:       `{_format_price(tp, decimals, is_fx)}`  `({tp_delta_str})`\n"
-        f"🛑 حد ضرر:      `{_format_price(sl, decimals, is_fx)}`  `({sl_delta_str})`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📐 ریسک به ریوارد:  `1 : {rr:.1f}`  {rr_label}\n"
-        f"🎲 احتمال موفقیت:  `{prob:.0f}%`  {prob_label}\n"
-        f"    `[{prob_bar}]`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📋 *تأیید استراتژی‌ها ({sig.confluence}/{sig.total_checks}):*\n"
-        f"{checks_text}"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚙️ استراتژی: `{sig.strategy_name}`\n"
-        f"⏱ تایم‌فریم: `{sig.timeframe}`\n"
+        f"────────────────────\n"
+        f"💰 قیمت بازار: `{_format_price(market_price['price'], decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`  ({src})\n\n"
+        f"📌 *سطوح معامله:*\n"
+        f"  🎯 ورود: `{_format_price(entry, decimals, is_fx)}`\n"
+        f"  {'🟩' if is_buy else '🟥'} تارگت: `{_format_price(tp, decimals, is_fx)}`  `({tp_delta_str})`\n"
+        f"  🛑 استاپ: `{_format_price(sl, decimals, is_fx)}`  `({sl_delta_str})`\n\n"
+        f"📊 *کیفیت ستاپ:*\n"
+        f"  📐 R:R `1 : {rr:.1f}` {rr_label}  |  🎲 شانس `{prob:.0f}%` {prob_label}\n"
+        f"  `[{prob_bar}]`\n\n"
+        f"✅ *تاییدیه‌ها ({sig.confluence}/{sig.total_checks}):*\n"
+        f"{checks_text}\n"
+        f"⚙️ استراتژی: `{_clean_md_text(sig.strategy_name)}`  |  ⏱ `{sig.timeframe}`\n"
         f"{risk_lines}"
         f"🕐 `{_now()}`\n"
-        f"⚠️ _این سیگنال برای آموزش است، نه توصیه مالی_"
+        f"⚠️ _تحلیل آموزشی است، مدیریت سرمایه فراموش نشود_"
     )
 
 
@@ -136,23 +131,22 @@ def format_manual_status(
     """Format manual scan market report when no trade signal triggers."""
     is_fx = symbol == "EUR/USD" or decimals >= 4
     asset_fa = "یورو/دلار (EUR/USD)" if symbol == "EUR/USD" else "طلا"
-    src = market_price.get("source", symbol)
+    src = _clean_md_text(market_price.get("source", symbol))
     bid_ask = ""
     if "bid" in market_price and "ask" in market_price:
         b = _format_price(float(market_price["bid"]), decimals, is_fx)
         a = _format_price(float(market_price["ask"]), decimals, is_fx)
-        bid_ask = f" (Bid: `{b}` | Ask: `{a}`)"
-    bias_line = f"🧭 {htf_bias}\n" if htf_bias else ""
+        bid_ask = f"\n  • Bid: `{b}`  |  Ask: `{a}`"
+    bias_line = f"🧭 *روند کلان:* {_clean_md_text(htf_bias)}\n" if htf_bias else ""
     return (
-        f"🔍 *گزارش اسکن دستی {asset_fa}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت لحظه‌ای: `{_format_price(float(market_price['price']), decimals, is_fx)}`{bid_ask}\n"
-        f"📡 منبع: `{src}`\n"
+        f"🔍 *گزارش لحظه‌ای {asset_fa}*\n"
+        f"────────────────────\n"
+        f"💰 *قیمت:* `{_format_price(float(market_price['price']), decimals, is_fx)}`  ({src}){bid_ask}\n"
         f"{bias_line}"
-        f"📊 وضعیت: `{reason}`\n"
-        f"📈 شاخص روند (ADX): `{curr_1h['adx']:.1f}` | ⚡ RSI: `{curr_1h['rsi']:.1f}`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"ℹ️ _{engine_note}_\n"
+        f"📈 *قدرت روند:* ADX `{curr_1h['adx']:.1f}`  |  RSI `{curr_1h['rsi']:.1f}`\n"
+        f"📊 *وضعیت موتور:* `{_clean_md_text(reason)}`\n"
+        f"────────────────────\n"
+        f"ℹ️ _{_clean_md_text(engine_note)}_\n"
         f"🕐 `{_now()}`"
     )
 
@@ -169,21 +163,20 @@ def format_wakeup_message(
     asset_fa = "یورو/دلار (EUR/USD)" if symbol == "EUR/USD" else "طلا"
     chg = market_price.get("change_24h", 0.0)
     chg_e = "📈" if chg >= 0 else "📉"
-    src = market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD")
-    bias_line = f"🧭 {htf_bias}\n" if htf_bias else ""
+    src = _clean_md_text(market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD"))
+    bias_line = f"🧭 *جهت بازار:* {_clean_md_text(htf_bias)}\n" if htf_bias else ""
     schedule_txt = (
-        "🤖 در سشن‌های لندن و نیویورک (۰۷:۰۰ تا ۱۶:۰۰ UTC) هر ۵ دقیقه بازار را با ۲ موتور تاییدشده 30M/5M اسکن می‌کنم."
+        "🤖 تا پایان سشن نیویورک هر ۵ دقیقه بازار را با ۲ موتور تاییدشده (30M + 5M) رصد می‌کنم."
         if is_fx
         else "🤖 تا ساعت ۰۰:۰۰ بامداد هر ۵ دقیقه بازار رو با موتورهای 5M/15M/30M/1H اسکن می‌کنم."
     )
     return (
-        f"☀️ *سلام! بیدار شدم — شروع رصد امروز {asset_fa}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت شروع روز: `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n"
-        f"📡 منبع: `{src}`\n"
+        f"☀️ *شروع روز معاملاتی — {asset_fa}*\n"
+        f"────────────────────\n"
+        f"💰 قیمت شروع: `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`  ({src})\n"
         f"{bias_line}"
-        f"📈 ADX فعلی: `{curr_1h['adx']:.1f}` | ⚡ RSI: `{curr_1h['rsi']:.1f}`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📈 ADX: `{curr_1h['adx']:.1f}`  |  ⚡ RSI: `{curr_1h['rsi']:.1f}`\n"
+        f"────────────────────\n"
         f"{schedule_txt}\n"
         f"🕐 `{_now()}`"
     )
@@ -195,15 +188,12 @@ def format_sleep_message(market_price: dict, symbol: str = "XAU/USD", decimals: 
     asset_fa = "یورو/دلار" if symbol == "EUR/USD" else "طلا"
     chg = market_price.get("change_24h", 0.0)
     chg_e = "📈" if chg >= 0 else "📉"
-    src = market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD")
+    src = _clean_md_text(market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD"))
     return (
-        f"😴 *پایان روز معاملاتی — رصد متوقف شد!*\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 آخرین قیمت {asset_fa}: `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n"
-        f"📡 منبع: `{src}`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🌙 رصد خودکار تا فردا صبح متوقف می‌شه.\n"
-        f"☀️ فردا صبح دوباره بیدار می‌شم. شب بخیر!\n"
+        f"😴 *پایان روز معاملاتی — {asset_fa}*\n"
+        f"────────────────────\n"
+        f"💰 آخرین قیمت: `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`  ({src})\n"
+        f"🌙 رصد خودکار تا شروع سشن بعدی متوقف شد. شب بخیر!\n"
         f"🕐 `{_now()}`"
     )
 
@@ -222,7 +212,7 @@ def format_daily_summary(market_price: dict, news: list, symbol: str = "XAU/USD"
             imp = "🔴" if n.get("impact") == "High" else "🟡"
             ccy = f"[{n['country']}] " if n.get("country") else ""
             dt_str = f"{n.get('tehran_date', '')} {n.get('tehran_time', '')}".strip()
-            meta = f" | Fc:{n['forecast']}" if n.get("forecast") else ""
+            meta = f" | Fc:{_clean_md_text(n['forecast'])}" if n.get("forecast") else ""
             news_lines += f"  {i}. {imp} {ccy}*{title}* (`{dt_str}`{meta})\n"
         elif n.get("link"):
             news_lines += f"  {i}. [{title}]({n['link']})\n"
@@ -232,17 +222,13 @@ def format_daily_summary(market_price: dict, news: list, symbol: str = "XAU/USD"
         news_lines = "  اخبار مهمی یافت نشد\n"
 
     return (
-        f"📊 *خلاصه روزانه — {asset_fa}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"{asset_icon} *{asset_title}*\n"
-        f"💰 قیمت: `{_format_price(float(market_price['price']), decimals, is_fx)}`\n"
-        f"{chg_e} تغییر: `{chg:+.2f}%`\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📰 *اخبار و رویدادهای مهم یورو/دلار:*\n"
+        f"📊 *خلاصه بازار — {asset_fa}*\n"
+        f"────────────────────\n"
+        f"{asset_icon} *{asset_title}*  |  💰 `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n\n"
+        f"📰 *اخبار مهم پیش‌رو:*\n"
         f"{news_lines}"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⏰ اسکن هر ۵ دقیقه در سشن‌های فعال\n"
-        f"🕐 `{_now()}`"
+        f"────────────────────\n"
+        f"⏰ اسکن هر ۵ دقیقه در سشن‌های فعال  |  🕐 `{_now()}`"
     )
 
 
@@ -259,7 +245,7 @@ def format_lifecycle_event(ev: dict) -> str:
     decimals = int(sig.get("decimals", 5 if sym == "EUR/USD" else 2))
     is_fx = sym == "EUR/USD" or decimals >= 4
     ts_line = (
-        f"📅 زمان سیگنال: `{sig['timestamp_tehran']}`\n"
+        f"📅 زمان: `{sig['timestamp_tehran']}`\n"
         if sig_num is None and sig.get("timestamp_tehran")
         else ""
     )
@@ -275,28 +261,90 @@ def format_lifecycle_event(ev: dict) -> str:
     if ev_type == "TP_HIT":
         return (
             f"🎯 *تارگت {num_label} تاچ شد!* (`{dir_fa}`)\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"────────────────────\n"
             f"{ts_line}"
             f"⚙️ استراتژی: `{strat}`\n"
-            f"🎯 ورود: `{e_str}` ➔ 🟩 تارگت: `{tp_str}` (`1:{rr:.1f}`)\n"
+            f"💰 ورود: `{e_str}` ➔ 🟩 تارگت: `{tp_str}` (`1:{rr:.1f}`)\n"
             f"🕐 `{_now()}`"
         )
     if ev_type == "SL_HIT":
         return (
             f"🛑 *استاپ {num_label} تاچ شد* (`{dir_fa}`)\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"────────────────────\n"
             f"{ts_line}"
             f"⚙️ استراتژی: `{strat}`\n"
-            f"🎯 ورود: `{e_str}` ➔ 🛑 استاپ: `{sl_str}`\n"
+            f"💰 ورود: `{e_str}` ➔ 🛑 استاپ: `{sl_str}`\n"
             f"🕐 `{_now()}`"
         )
     return (
-        f"🛡️ *رسیدن به 1R — {num_label} (پیشنهاد ریسک‌فری)* (`{dir_fa}`)\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"🛡️ *ریسک‌فری (+1R) — {num_label}* (`{dir_fa}`)\n"
+        f"────────────────────\n"
         f"{ts_line}"
         f"⚙️ استراتژی: `{strat}`\n"
-        f"🎯 ورود: `{e_str}` | 🟩 تارگت: `{tp_str}`\n"
-        f"💡 قیمت به سود +1R رسید؛ می‌توانید استاپ را روی نقطه ورود بگذارید.\n"
+        f"💰 ورود: `{e_str}`  |  🟩 تارگت: `{tp_str}`\n"
+        f"💡 قیمت به سود 1R رسید؛ استاپ را روی نقطه ورود بگذارید.\n"
+        f"🕐 `{_now()}`"
+    )
+
+
+def format_weekly_report(stats: dict) -> str:
+    """Format end-of-week signal outcome summary & 0.01/0.02/0.03 lot dollar PnL."""
+    sym = stats.get("symbol", "EUR/USD")
+    is_fx = sym == "EUR/USD"
+    asset_fa = "یورو/دلار (EUR/USD)" if is_fx else "طلا (XAU/USD)"
+    unit_lbl = "pips" if is_fx else "$"
+
+    total = stats.get("total", 0)
+    if total == 0:
+        return (
+            f"📈 *گزارش هفتگی عملکرد — {asset_fa}*\n"
+            f"📅 بازه: `{stats.get('start_tehran', '--')}` تا `{stats.get('end_tehran', '--')}`\n"
+            f"────────────────────\n"
+            f"ℹ️ در این هفته هنوز سیگنالی ثبت نشده است.\n"
+            f"🕐 `{_now()}`"
+        )
+
+    tp_c = stats.get("tp_count", 0)
+    sl_c = stats.get("sl_count", 0)
+    be_c = stats.get("be_count", 0)
+    open_c = stats.get("open_count", 0)
+    wr = stats.get("win_rate", 0.0)
+    net_pips = stats.get("net_pips", 0.0)
+    net_r = stats.get("net_r", 0.0)
+
+    be_note = f"  |  🛡️ ریسک‌فری: `{be_c}`" if be_c else ""
+    open_note = f"  |  ⏳ باز: `{open_c}`" if open_c else ""
+
+    lot_lines = ""
+    for row in stats.get("lot_breakdown", []):
+        lot = row["lot"]
+        p_usd = row["profit_usd"]
+        l_usd = row["loss_usd"]
+        n_usd = row["net_usd"]
+        emoji = "🟢" if n_usd > 0 else ("🔴" if n_usd < 0 else "⚪")
+        lot_lines += (
+            f"  {emoji} *لات `{lot:.2f}`:* "
+            f"سود `+${p_usd:.2f}` | ضرر `-${l_usd:.2f}` ➔ *خالص `{n_usd:+.2f}$`*\n"
+        )
+
+    raw_line = ""
+    if be_c > 0:
+        raw_line = (
+            f"\n📌 _نتیجه خام بدون ریسک‌فری: "
+            f"{stats.get('raw_tp_count', 0)} تارگت / {stats.get('raw_sl_count', 0)} استاپ_"
+        )
+
+    return (
+        f"📈 *گزارش هفتگی سیگنال‌ها — {asset_fa}*\n"
+        f"📅 `{stats.get('start_tehran', '--')}` تا `{stats.get('end_tehran', '--')}` (`{stats.get('week_key', '')}`)\n"
+        f"────────────────────\n"
+        f"📊 *خلاصه معاملات ({total} سیگنال):*\n"
+        f"  🎯 تارگت: `{tp_c}`  |  🛑 استاپ: `{sl_c}`{be_note}{open_note}\n"
+        f"  🏆 وین‌ریت: `{wr:.1f}%`  |  📐 خالص: `{net_pips:+.1f} {unit_lbl}` (`{net_r:+.2f}R`)\n\n"
+        f"💵 *شبیه‌سازی سود و ضرر دلاری (با ریسک‌فری در 1R):*\n"
+        f"{lot_lines}"
+        f"{raw_line}\n"
+        f"────────────────────\n"
         f"🕐 `{_now()}`"
     )
 
@@ -305,37 +353,25 @@ def format_startup(symbol: str = "EUR/USD") -> str:
     if symbol == "EUR/USD":
         return (
             "🚀 *ربات سیگنال یورو/دلار (EUR/USD) فعال شد!*\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "✅ دیتای زنده Spot (OANDA:EURUSD): متصل\n"
-            "✅ فیلتر خبرهای مهم EUR/USD و اسپرد: فعال (مسدودکننده)\n\n"
-            "💶 *دارایی تحت نظر: EUR/USD* _(طلا فعلاً غیرفعال است)_\n\n"
-            "⏰ *ساعت فعالیت:* ۰۷:۰۰ تا ۱۶:۰۰ UTC (سشن لندن و نیویورک)\n"
-            "🔄 *اسکن:* هر ۵ دقیقه\n\n"
-            "🎯 *۲ موتور هم‌راستا با روند H1 و VWAP:*\n"
-            "  • شکست رنج آسیا (30M) — R:R 1:1.6\n"
-            "  • پولبک روند + VWAP/EMA20 (5M) — R:R 1:1.5\n\n"
+            "────────────────────\n"
+            "✅ دیتای زنده (OANDA:EURUSD) و فیلتر خبر/اسپرد متصل است\n"
+            "💶 *دارایی فعال:* `EUR/USD` _(طلا خاموش است)_\n\n"
+            "🎯 *موتورهای فعال:*\n"
+            "  • شکست رنج آسیا (30M) — `R:R 1:1.6`\n"
+            "  • پولبک روند + VWAP/EMA20 (5M) — `R:R 1:1.5`\n\n"
             "🔒 *مدیریت ریسک:*\n"
-            "  • کول‌داون ۳۰ دقیقه‌ای در هر جهت\n"
-            "  • بلک‌اوت ۳۰ دقیقه‌ای قبل و بعد از اخبار High\n"
-            "  • فیلتر حداکثر اسپرد 2.5 پیپ\n\n"
-            "⚠️ _سیگنال‌ها برای آموزش هستند_"
+            "  • کول‌داون ۳۰ دقیقه‌ای هم‌جهت\n"
+            "  • بلک‌اوت ۳۰ دقیقه‌ای اخبار مهم EUR/USD\n"
+            "  • فیلتر اسپرد بالای 2.5 پیپ\n"
+            "  • گزارش سود/ضرر هفتگی هر جمعه شب\n\n"
+            "⚠️ _تحلیل آموزشی است_"
         )
     return (
-        "🚀 *ربات پیشرفته طلا (نسخه ۴ تایم‌فریم) فعال شد!*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
+        "🚀 *ربات پیشرفته طلا فعال شد!*\n"
+        "────────────────────\n"
         "✅ دیتای زنده Spot (OANDA:XAUUSD): متصل\n"
-        "✅ موتورهای تحلیلی: آماده\n\n"
-        "🥇 *دارایی تحت نظر: طلا (XAU/USD)*\n\n"
-        "⏰ *ساعت فعالیت:* ۱۰:۰۰ صبح تا ۰۰:۰۰ شب\n"
-        "🔄 *اسکن:* هر ۵ دقیقه\n\n"
-        "🎯 *۴ موتور هم‌راستا با روند کلان 4H+1H:*\n"
-        "  • همگرایی جامع (1H) — R:R ≥ 2.0\n"
-        "  • پولبک دقیق (30M) — StochRSI / RSI7\n"
-        "  • اسنایپر (15M) — BB / Stoch / ۳ کندلی / RSI7\n"
-        "  • اسکالپ دقیق (5M) — کنترل دریفت زنده\n\n"
-        "🔒 *مدیریت ریسک:*\n"
-        "  • کول‌داون ۲ ساعته در هر جهت (ضد تکرار)\n"
-        "  • استاپ داینامیک ATR\n\n"
+        "🥇 *دارایی تحت نظر: طلا (XAU/USD)*\n"
+        "⏰ ۱۰:۰۰ صبح تا ۰۰:۰۰ شب — اسکن هر ۵ دقیقه\n"
         "⚠️ _سیگنال‌ها برای آموزش هستند_"
     )
 

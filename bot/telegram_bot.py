@@ -63,7 +63,8 @@ class TelegramBot:
         return {
             "keyboard": [
                 [{"text": scan_label}],
-                [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "ℹ️ راهنما"}]
+                [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "📈 گزارش هفتگی"}],
+                [{"text": "ℹ️ راهنما"}],
             ],
             "resize_keyboard": True,
             "persistent": True

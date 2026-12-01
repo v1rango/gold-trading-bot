@@ -7,7 +7,7 @@ Supports:
   --sleep  : Force goodnight message
 """
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 import os
 import sys
@@ -30,13 +30,18 @@ from config import (
     TIMEZONE,
     validate_telegram_config,
 )
-from data.eurusd import get_eurusd_price
-from data.gold import get_gold_price
+from data.eurusd import get_eurusd_5m, get_eurusd_price
+from data.gold import get_gold_5m, get_gold_price
 from data.dashboard_export import refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
 from strategies.scan_runner import run_eurusd_scan, run_gold_scan
+from strategies.weekly_report import (
+    generate_live_weekly_stats,
+    mark_weekly_report_sent,
+    should_send_weekly_report,
+)
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
-from bot.formatter import format_sleep_message
+from bot.formatter import format_sleep_message, format_weekly_report
 
 
 def _set_github_output(key: str, value: str) -> None:
@@ -103,6 +108,42 @@ def send_sleep_if_needed(
     return sent, changed
 
 
+def send_weekly_report_if_needed(
+    bot: TelegramBot,
+    state: dict,
+    now: Optional[datetime] = None,
+    state_path: Optional[str] = None,
+    force: bool = False,
+) -> bool:
+    """Send end-of-week signal & lot-size PnL summary once per ISO week (or when forced)."""
+    now = now or datetime.now(TIMEZONE)
+    now_utc = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    if not force and not should_send_weekly_report(state, now_utc=now_utc):
+        logger.info("Weekly report already sent this week; skipping.")
+        return False
+
+    is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+    sym = "EUR/USD" if is_fx else "XAU/USD"
+    resolved_state_path = state_path or (EURUSD_STATE_FILE if is_fx else None)
+
+    df5m = None
+    try:
+        df5m = get_eurusd_5m(limit=600) if is_fx else get_gold_5m(limit=600)
+    except Exception as e:
+        logger.warning(f"Could not fetch 5m bars for weekly report refresh: {e}")
+
+    stats = generate_live_weekly_stats(symbol=sym, df5m=df5m, now_utc=now_utc)
+    sent = bot.send_message(format_weekly_report(stats), reply_markup=bot.get_main_keyboard())
+    if sent:
+        mark_weekly_report_sent(state, now_utc=now_utc)
+        if resolved_state_path:
+            save_state(state, resolved_state_path)
+        else:
+            save_state(state)
+        logger.info(f"Weekly report sent ({stats['week_key']}, total={stats['total']}).")
+    return sent
+
+
 def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     """Smart Tehran-time handler for external 5-min cron triggers. Returns should_deploy."""
     now = now or datetime.now(TIMEZONE)
@@ -110,14 +151,20 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     is_fx_only = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
     state = load_state(EURUSD_STATE_FILE) if is_fx_only else load_state()
 
-    # 1. End-of-day sleep check
+    # 1. End-of-day sleep check (+ Friday end-of-week performance report)
     if is_fx_only:
         # EUR/USD session wraps at 22:30 Tehran (19:00 UTC) Mon-Fri
         if wd in (0, 1, 2, 3, 4) and now.hour == 22 and 30 <= now.minute <= 55:
             _, should_deploy = send_sleep_if_needed(bot, state, now=now, state_path=EURUSD_STATE_FILE)
+            if wd == 4:
+                if send_weekly_report_if_needed(bot, state, now=now, state_path=EURUSD_STATE_FILE):
+                    should_deploy = True
             return should_deploy
     elif now.hour == 0 and now.minute <= 25 and wd in (1, 2, 3, 4, 5):
         _, should_deploy = send_sleep_if_needed(bot, state, now=now)
+        if wd == 5:
+            if send_weekly_report_if_needed(bot, state, now=now):
+                should_deploy = True
         return should_deploy
 
     # 2. Skip weekends (Sat/Sun) and off-hours
@@ -146,7 +193,8 @@ def main():
     parser.add_argument("--auto",   action="store_true", help="Smart Tehran-clock mode for external cron")
     parser.add_argument("--manual", action="store_true", help="Manual scan (always reports status)")
     parser.add_argument("--wakeup", action="store_true", help="Send 10:00 AM wakeup message and scan")
-    parser.add_argument("--sleep",  action="store_true", help="Send 00:00 AM goodnight message")
+    parser.add_argument("--sleep",  action="store_true", help="Send end-of-day goodnight message")
+    parser.add_argument("--weekly-report", action="store_true", help="Send weekly TP/SL & lot-size PnL report")
     args = parser.parse_args()
 
     try:
@@ -160,6 +208,18 @@ def main():
         h.addFilter(token_filter)
 
     bot = TelegramBot(token, chat_ids)
+
+    if args.weekly_report:
+        logger.info("Generating and sending weekly performance report...")
+        try:
+            is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+            state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
+            sent = send_weekly_report_if_needed(bot, state, force=True)
+            _set_github_output("should_deploy", "true" if sent else "false")
+        except Exception as e:
+            logger.error(f"Error sending weekly report: {redact_secrets(e, token)}", exc_info=True)
+            sys.exit(1)
+        return
 
     if args.sleep:
         logger.info("Sending goodnight message...")

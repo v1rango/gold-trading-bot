@@ -25,17 +25,18 @@ from config import (
     TELEGRAM_CHAT_IDS,
     validate_telegram_config,
 )
-from data.eurusd import get_eurusd_1h, get_eurusd_price
-from data.gold import get_gold_1h, get_gold_4h, get_gold_price
+from data.eurusd import get_eurusd_1h, get_eurusd_5m, get_eurusd_price
+from data.gold import get_gold_1h, get_gold_4h, get_gold_5m, get_gold_price
 from data.news import fetch_news
 from strategies.eurusd_engine import get_eurusd_htf_bias
 from strategies.indicators import calculate_indicators
 from strategies.multi_engine import get_htf_bias
 from strategies.scan_runner import run_eurusd_scan, run_gold_scan
+from strategies.weekly_report import generate_live_weekly_stats
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
 from bot.formatter import (
     format_daily_summary, format_startup,
-    format_wakeup_message, format_sleep_message,
+    format_wakeup_message, format_sleep_message, format_weekly_report,
 )
 from bot.listener import start_listener
 from scheduler.runner import setup_scheduler
@@ -112,6 +113,19 @@ def send_sleep() -> None:
         logger.error(f"Sleep notice error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
 
 
+def send_weekly_report(target_chat_id: str | None = None) -> None:
+    try:
+        assert bot is not None
+        is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+        sym = "EUR/USD" if is_fx else "XAU/USD"
+        df5m = get_eurusd_5m(400) if is_fx else get_gold_5m(400)
+        stats = generate_live_weekly_stats(symbol=sym, df5m=df5m)
+        bot.send_message(format_weekly_report(stats), reply_markup=bot.get_main_keyboard(), chat_id=target_chat_id)
+        logger.info("Weekly report sent.")
+    except Exception as exc:
+        logger.error(f"Weekly report error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
+
+
 def main() -> None:
     global bot
     is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
@@ -132,13 +146,13 @@ def main() -> None:
 
     listener_thread = threading.Thread(
         target=start_listener,
-        args=(token, chat_ids, scan_market, daily_summary),
+        args=(token, chat_ids, scan_market, daily_summary, send_weekly_report),
         daemon=True,
     )
     listener_thread.start()
     logger.info("Telegram interactive listener thread started.")
 
-    scheduler = setup_scheduler(lambda: scan_market(is_manual=False), send_wakeup, send_sleep)
+    scheduler = setup_scheduler(lambda: scan_market(is_manual=False), send_wakeup, send_sleep, send_weekly_report)
     logger.info("Scheduler running (every 5 min, 10:00-00:00 Tehran). Ctrl+C to stop.")
     try:
         scheduler.start()

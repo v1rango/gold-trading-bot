@@ -1112,5 +1112,151 @@ def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
     assert "مسدود" in exported["market"]["reason_1h"]
 
 
+def test_evaluate_signals_symbol_isolation_and_be_outcome():
+    idx = pd.DatetimeIndex(["2026-12-01 10:05:00", "2026-12-01 10:10:00"])
+    df5_fx = pd.DataFrame(
+        {
+            "open": [1.09200, 1.09310],
+            "high": [1.09320, 1.09320],  # +1R (1.09300) reached on bar 1!
+            "low": [1.09190, 1.09180],   # then pulls back below entry (1.09200) on bar 2 -> BE_HIT!
+            "close": [1.09310, 1.09190],
+        },
+        index=idx,
+    )
+    signals = [
+        {
+            "id": "gold_open",
+            "symbol": "XAU/USD",
+            "timestamp_utc": "2026-12-01T10:00:00Z",
+            "direction": "BUY",
+            "entry": 3500.0,
+            "stop_loss": 3485.0,
+            "take_profit": 3530.0,
+            "auto_outcome": "OPEN",
+        },
+        {
+            "id": "fx_be",
+            "symbol": "EUR/USD",
+            "timestamp_utc": "2026-12-01T10:00:00Z",
+            "direction": "BUY",
+            "entry": 1.09200,
+            "stop_loss": 1.09100,
+            "take_profit": 1.09350,
+            "rr_ratio": 1.5,
+            "auto_outcome": "OPEN",
+        },
+    ]
+    evs = dashboard_export._evaluate_open_signals(signals, df5_fx, active_symbol="EUR/USD")
+    # Gold signal must NOT be touched by EUR/USD candles
+    assert signals[0]["auto_outcome"] == "OPEN"
+    # EUR/USD signal hit +1R then returned to entry -> be_outcome is BE_HIT
+    assert signals[1]["be_outcome"] == "BE_HIT"
+    assert any(e["type"] == "BREAKEVEN_1R" for e in evs)
+
+
+def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
+    from strategies.weekly_report import compute_weekly_stats
+
+    now_fri = datetime(2026, 12, 4, 19, 0, tzinfo=timezone.utc)  # Friday 22:30 Tehran
+    signals = [
+        {
+            "id": "w1",
+            "symbol": "EUR/USD",
+            "signal_num": 1,
+            "timestamp_utc": "2026-11-30T08:00:00Z",  # Mon
+            "direction": "BUY",
+            "entry": 1.09000,
+            "stop_loss": 1.08900,   # 10 pips risk
+            "take_profit": 1.09150, # 15 pips reward
+            "rr_ratio": 1.5,
+            "auto_outcome": "TP_HIT",
+            "be_outcome": "TP_HIT",
+        },
+        {
+            "id": "w2",
+            "symbol": "EUR/USD",
+            "signal_num": 2,
+            "timestamp_utc": "2026-12-01T09:00:00Z",  # Tue
+            "direction": "SELL",
+            "entry": 1.09200,
+            "stop_loss": 1.09300,   # 10 pips risk
+            "take_profit": 1.09050,
+            "rr_ratio": 1.5,
+            "auto_outcome": "SL_HIT",
+            "be_outcome": "SL_HIT",
+        },
+        {
+            "id": "w3",
+            "symbol": "EUR/USD",
+            "signal_num": 3,
+            "timestamp_utc": "2026-12-02T10:00:00Z",  # Wed
+            "direction": "BUY",
+            "entry": 1.09100,
+            "stop_loss": 1.09000,
+            "take_profit": 1.09250,
+            "rr_ratio": 1.5,
+            "auto_outcome": "SL_HIT",
+            "be_outcome": "BE_HIT",  # saved at 1R!
+        },
+        {
+            "id": "old_prev_week",
+            "symbol": "EUR/USD",
+            "signal_num": 0,
+            "timestamp_utc": "2026-11-27T10:00:00Z",  # prior week -> excluded
+            "direction": "BUY",
+            "entry": 1.08000,
+            "stop_loss": 1.07900,
+            "take_profit": 1.08200,
+            "rr_ratio": 2.0,
+            "auto_outcome": "TP_HIT",
+            "be_outcome": "TP_HIT",
+        },
+    ]
+    stats = compute_weekly_stats(signals, symbol="EUR/USD", now_utc=now_fri)
+    assert stats["total"] == 3
+    assert stats["tp_count"] == 1
+    assert stats["sl_count"] == 1
+    assert stats["be_count"] == 1
+    assert stats["net_pips"] == 5.0  # +15 - 10 + 0
+    lots = {r["lot"]: r for r in stats["lot_breakdown"]}
+    assert lots[0.01] == {"lot": 0.01, "profit_usd": 1.5, "loss_usd": 1.0, "net_usd": 0.5}
+    assert lots[0.02] == {"lot": 0.02, "profit_usd": 3.0, "loss_usd": 2.0, "net_usd": 1.0}
+    assert lots[0.03] == {"lot": 0.03, "profit_usd": 4.5, "loss_usd": 3.0, "net_usd": 1.5}
+
+    from bot.formatter import format_weekly_report
+    msg = format_weekly_report(stats)
+    assert "0.01" in msg and "0.02" in msg and "0.03" in msg
+    assert "+$4.50" in msg and "-$3.00" in msg
+
+    # Verify Friday 22:35 Tehran auto-mode sends sleep + weekly report once (deduped)
+    state_path = tmp_path / "state_eurusd.json"
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+    hist_path.write_text(json.dumps({"signals": signals, "news": []}), encoding="utf-8")
+
+    monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
+    monkeypatch.setattr(scan_once, "save_state", lambda st, path=None: save_state(st, str(state_path)))
+    monkeypatch.setattr(scan_once, "get_eurusd_price", lambda: {"price": 1.09150, "change_24h": 0.1, "source": "TEST"})
+    monkeypatch.setattr(scan_once, "get_eurusd_5m", lambda limit=600: pd.DataFrame())
+    monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: True)
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+
+    sent = []
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    bot.send_message.side_effect = lambda text, **kw: sent.append(text) or True
+
+    fri_tehran = config.TIMEZONE.localize(datetime(2026, 12, 4, 22, 35))
+    scan_once._run_auto_mode(bot, now=fri_tehran)
+    assert len(sent) == 2  # sleep + weekly report
+
+    scan_once._run_auto_mode(bot, now=fri_tehran + timedelta(minutes=5))
+    assert len(sent) == 2  # no duplicates!
+
+
+
 
 

@@ -1,7 +1,7 @@
 """
 Shared scan pipeline used by both scan_once.py (GitHub Actions) and main.py (daemon).
 """
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 import threading
 from typing import Optional
@@ -181,6 +181,12 @@ def run_eurusd_scan(
     htf_dir, htf_text = get_eurusd_htf_bias(df1h)
     htf_bias = {"BUY": "BULLISH", "SELL": "BEARISH"}.get(htf_dir, "NEUTRAL")
 
+    now_utc = (
+        now.astimezone(timezone.utc)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=timezone.utc) if now is not None else None)
+    )
+
     try:
         news_items = get_economic_calendar()
     except Exception:
@@ -188,6 +194,7 @@ def run_eurusd_scan(
     risk_info = assess_market_risk(
         price,
         news_items,
+        now_utc=now_utc,
         news_window_before_min=EURUSD_NEWS_BEFORE_MIN,
         news_window_after_min=EURUSD_NEWS_AFTER_MIN,
         max_spread_alert=EURUSD_MAX_SPREAD_PIPS,
@@ -207,7 +214,7 @@ def run_eurusd_scan(
         logger.info(f"EUR/USD scan blocked by risk guard: {risk_info['block_reason']}")
     else:
         candidates, htf_text, reason = scan_eurusd_engines(
-            df1h, df30m, df15m, df5m, live_price=price["price"],
+            df1h, df30m, df15m, df5m, live_price=price["price"], now_utc=now_utc,
         )
 
     with _STATE_LOCK:
@@ -237,7 +244,7 @@ def run_eurusd_scan(
             if is_manual:
                 allowed, skip_msg = True, ""
             else:
-                allowed, skip_msg = can_send_eurusd_signal(sig, state)
+                allowed, skip_msg = can_send_eurusd_signal(sig, state, now_utc=now_utc)
 
             if not allowed:
                 logger.info(f"Skipped EUR/USD {sig.strategy_name} ({sig.direction}): {skip_msg}")
@@ -254,7 +261,7 @@ def run_eurusd_scan(
             if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id):
                 state["last_signal_num"] = next_num
                 if not is_manual:
-                    record_eurusd_signal(sig, state)
+                    record_eurusd_signal(sig, state, now_utc=now_utc)
                 emitted_signals.append(sig)
                 sent_any = True
                 if is_manual:

@@ -61,7 +61,8 @@ def calculate_indicators(df: pd.DataFrame) -> pd.DataFrame:
         vol = pd.Series(1.0, index=df.index)
     tp = (h + l + c) / 3.0
     if isinstance(df.index, pd.DatetimeIndex):
-        day_key = df.index.date
+        idx_utc = df.index.tz_convert("UTC") if df.index.tz is not None else df.index
+        day_key = idx_utc.date
         pv = (tp * vol).groupby(day_key).cumsum()
         vv = vol.groupby(day_key).cumsum()
     else:

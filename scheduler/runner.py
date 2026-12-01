@@ -6,11 +6,12 @@ logger    = logging.getLogger(__name__)
 TEHRAN_TZ = pytz.timezone("Asia/Tehran")
 
 
-def setup_scheduler(scan_job, daily_job, sleep_job=None) -> BlockingScheduler:
+def setup_scheduler(scan_job, daily_job, sleep_job=None, weekly_job=None) -> BlockingScheduler:
     """
-    scan_job  → every 5 min between 10:00 and 23:55 (Tehran)
-    daily_job → every day at 10:00 AM (Tehran)
-    sleep_job → every day at 00:00 AM (Tehran)
+    scan_job   → every 5 min between 10:00 and 23:55 (Tehran)
+    daily_job  → every day at 10:00 AM (Tehran)
+    sleep_job  → every day at 00:00 AM (Tehran)
+    weekly_job → every Friday at 22:30 (Tehran)
     """
     scheduler = BlockingScheduler(timezone=TEHRAN_TZ)
 
@@ -42,6 +43,17 @@ def setup_scheduler(scan_job, daily_job, sleep_job=None) -> BlockingScheduler:
             id="daily_sleep",
             name="Daily Sleep Notice",
             misfire_grace_time=120,
+            max_instances=1,
+        )
+
+    # Weekly performance report every Friday at 22:30 Tehran
+    if weekly_job is not None:
+        scheduler.add_job(
+            weekly_job,
+            trigger=CronTrigger(day_of_week="fri", hour=22, minute=30, timezone=TEHRAN_TZ),
+            id="weekly_report",
+            name="Weekly Performance Report",
+            misfire_grace_time=300,
             max_instances=1,
         )
 
