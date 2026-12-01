@@ -763,6 +763,7 @@ def test_sequential_signal_numbering_and_lifecycle_reference(monkeypatch, tmp_pa
     hist_path = tmp_path / "dashboard_history.json"
     out_path = tmp_path / "dashboard_data.json"
 
+    monkeypatch.setattr(scan_runner, "ENABLE_GOLD_SIGNALS", True)
     monkeypatch.setattr(scan_runner, "load_state", lambda: load_state(str(state_path)))
     monkeypatch.setattr(scan_runner, "save_state", lambda st: save_state(st, str(state_path)))
     monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
@@ -864,5 +865,55 @@ def test_sequential_signal_numbering_and_lifecycle_reference(monkeypatch, tmp_pa
     })
     assert "None" not in legacy_msg
     assert "2026-11-26 13:00" in legacy_msg
+
+
+def test_gold_signals_disabled_by_default_flag(monkeypatch, tmp_path):
+    assert config.ENABLE_GOLD_SIGNALS is False
+
+    state_path = tmp_path / "state.json"
+    hist_path = tmp_path / "dashboard_history.json"
+    out_path = tmp_path / "dashboard_data.json"
+
+    monkeypatch.setattr(scan_runner, "load_state", lambda: load_state(str(state_path)))
+    monkeypatch.setattr(scan_runner, "save_state", lambda st: save_state(st, str(state_path)))
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+    monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
+    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
+
+    df4h = _make_indicator_df(210, "4h", bullish=True)
+    df1h = _make_indicator_df(210, "1h", bullish=True)
+    df30 = _make_indicator_df(60, "30min", bullish=True)
+    df15 = _make_indicator_df(210, "15min", bullish=True)
+    df5 = _make_indicator_df(60, "5min", bullish=True)
+
+    monkeypatch.setattr(scan_runner, "get_gold_4h", lambda: df4h)
+    monkeypatch.setattr(scan_runner, "get_gold_1h", lambda: df1h)
+    monkeypatch.setattr(scan_runner, "get_gold_30m", lambda: df30)
+    monkeypatch.setattr(scan_runner, "get_gold_15m", lambda: df15)
+    monkeypatch.setattr(scan_runner, "get_gold_5m", lambda: df5)
+    monkeypatch.setattr(scan_runner, "get_gold_price", lambda: {"price": 3600.0, "change_24h": 0.3, "source": "TEST"})
+    monkeypatch.setattr(scan_runner, "calculate_indicators", lambda df: df)
+
+    called = {"engines": False}
+
+    def _fail_if_called(*a, **kw):
+        called["engines"] = True
+        return ([], "صعودی", "ok")
+
+    monkeypatch.setattr(scan_runner, "scan_all_engines", _fail_if_called)
+
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    bot.get_scan_inline_keyboard.return_value = {}
+
+    scan_runner.run_gold_scan(bot, is_manual=False)
+    assert called["engines"] is False
+    bot.send_message.assert_not_called()
+
+    exported = json.loads(out_path.read_text(encoding="utf-8"))
+    assert exported["signals"] == []
+    assert "غیرفعال" in exported["market"]["reason_1h"]
+
 
 

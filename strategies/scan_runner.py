@@ -6,7 +6,7 @@ import logging
 import threading
 from typing import Optional
 
-from config import TIMEZONE
+from config import ENABLE_GOLD_SIGNALS, TIMEZONE
 from data.gold import (
     get_gold_4h, get_gold_1h, get_gold_30m, get_gold_15m, get_gold_5m, get_gold_price,
 )
@@ -50,9 +50,14 @@ def run_gold_scan(
         news_items = []
     risk_info = assess_market_risk(price, news_items)
 
-    candidates, htf_text, reason_1h = scan_all_engines(
-        df4h, df1h, df30m, df15m, df5m, live_price=price["price"],
-    )
+    if ENABLE_GOLD_SIGNALS:
+        candidates, htf_text, reason_1h = scan_all_engines(
+            df4h, df1h, df30m, df15m, df5m, live_price=price["price"],
+        )
+    else:
+        candidates = []
+        reason_1h = "سیگنال‌دهی طلا موقتاً غیرفعال است"
+        logger.info("Gold signals disabled (ENABLE_GOLD_SIGNALS=False); skipping signal engines.")
 
     with _STATE_LOCK:
         if state is None:

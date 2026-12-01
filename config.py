@@ -46,6 +46,9 @@ def validate_telegram_config() -> tuple[str, list[str]]:
 
 # ===== Gold =====
 GOLD_SYMBOL = "OANDA:XAUUSD"
+ENABLE_GOLD_SIGNALS = os.getenv("ENABLE_GOLD_SIGNALS", "false").strip().lower() in (
+    "1", "true", "yes", "on"
+)
 
 # ===== Timezone =====
 TIMEZONE = pytz.timezone("Asia/Tehran")
