@@ -54,10 +54,25 @@ def calculate_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df["adx_pos"] = adx.adx_pos()   # +DI
     df["adx_neg"] = adx.adx_neg()   # -DI
 
+    # ── Daily-Anchored VWAP (resets at 00:00 UTC) ─────────────────
+    if "volume" in df.columns:
+        vol = df["volume"].fillna(0.0).clip(lower=1.0)
+    else:
+        vol = pd.Series(1.0, index=df.index)
+    tp = (h + l + c) / 3.0
+    if isinstance(df.index, pd.DatetimeIndex):
+        day_key = df.index.date
+        pv = (tp * vol).groupby(day_key).cumsum()
+        vv = vol.groupby(day_key).cumsum()
+    else:
+        pv = (tp * vol).cumsum()
+        vv = vol.cumsum()
+    df["vwap"] = pv / vv
+
     return df
 
 
-def find_swing_levels(df: pd.DataFrame, lookback: int = 120):
+def find_swing_levels(df: pd.DataFrame, lookback: int = 120, decimals: int = 2):
     """
     Find recent swing highs and lows using 5-bar fractals.
     Returns (supports, resistances) sorted ascending so nearest levels to entry are preserved.
@@ -72,10 +87,10 @@ def find_swing_levels(df: pd.DataFrame, lookback: int = 120):
     for i in range(2, len(vals_h) - 2):
         if vals_h[i] > vals_h[i-1] and vals_h[i] > vals_h[i-2] \
                 and vals_h[i] > vals_h[i+1] and vals_h[i] > vals_h[i+2]:
-            swing_highs.append(round(float(vals_h[i]), 2))
+            swing_highs.append(round(float(vals_h[i]), decimals))
         if vals_l[i] < vals_l[i-1] and vals_l[i] < vals_l[i-2] \
                 and vals_l[i] < vals_l[i+1] and vals_l[i] < vals_l[i+2]:
-            swing_lows.append(round(float(vals_l[i]), 2))
+            swing_lows.append(round(float(vals_l[i]), decimals))
 
     swing_highs = sorted(set(swing_highs))
     swing_lows  = sorted(set(swing_lows))

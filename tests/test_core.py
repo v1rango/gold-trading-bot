@@ -409,12 +409,14 @@ def test_dashboard_export_30m_and_refresh_updates_timestamps(monkeypatch, tmp_pa
 def test_scan_once_wakeup_and_sleep_dedup(monkeypatch, tmp_path):
     state_path = tmp_path / "state.json"
 
-    def _load():
+    def _load(path=None):
         return load_state(str(state_path))
 
-    def _save(st):
+    def _save(st, path=None):
         save_state(st, str(state_path))
 
+    monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "load_state", _load)
     monkeypatch.setattr(scan_once, "save_state", _save)
     monkeypatch.setattr(scan_runner, "load_state", _load)
@@ -472,11 +474,13 @@ def test_scan_once_cli_wakeup_and_sleep_write_github_output_and_dedup(monkeypatc
     gh_out = tmp_path / "gh_output.txt"
 
     monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "validate_telegram_config", lambda: ("999:TEST_TOKEN", ["111"]))
-    monkeypatch.setattr(scan_once, "load_state", lambda: load_state(str(state_path)))
-    monkeypatch.setattr(scan_once, "save_state", lambda st: save_state(st, str(state_path)))
-    monkeypatch.setattr(scan_runner, "load_state", lambda: load_state(str(state_path)))
-    monkeypatch.setattr(scan_runner, "save_state", lambda st: save_state(st, str(state_path)))
+    monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
+    monkeypatch.setattr(scan_once, "save_state", lambda st, path=None: save_state(st, str(state_path)))
+    monkeypatch.setattr(scan_runner, "load_state", lambda path=None: load_state(str(state_path)))
+    monkeypatch.setattr(scan_runner, "save_state", lambda st, path=None: save_state(st, str(state_path)))
     monkeypatch.setattr(scan_once, "get_gold_price", lambda: {"price": 3500.0, "change_24h": 0.0, "source": "TEST"})
     monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: bool(price))
 
@@ -914,6 +918,199 @@ def test_gold_signals_disabled_by_default_flag(monkeypatch, tmp_path):
     exported = json.loads(out_path.read_text(encoding="utf-8"))
     assert exported["signals"] == []
     assert "غیرفعال" in exported["market"]["reason_1h"]
+
+
+def _make_eurusd_indicator_df(rows: int = 215, freq: str = "1h", bullish: bool = True, start_utc: str = "2026-11-10 00:00:00") -> pd.DataFrame:
+    idx = pd.date_range(start_utc, periods=rows, freq=freq)
+    df = pd.DataFrame(index=idx)
+    if bullish:
+        df["open"] = 1.09200
+        df["close"] = 1.09250
+        df["high"] = 1.09280
+        df["low"] = 1.09180
+        df["ema_20"] = 1.09220
+        df["ema_50"] = 1.09100
+        df["ema_200"] = 1.08900
+        df["vwap"] = 1.09190
+        df["rsi"] = 52.0
+        df["rsi_7"] = 48.0
+        df["macd"] = 0.0003
+        df["macd_signal"] = 0.0002
+        df["macd_hist"] = 0.0001
+        df["bb_upper"] = 1.09350
+        df["bb_middle"] = 1.09200
+        df["bb_lower"] = 1.09050
+        df["bb_pct"] = 0.65
+        df["atr"] = 0.00050
+        df["adx"] = 24.0
+        df["adx_pos"] = 28.0
+        df["adx_neg"] = 14.0
+        df["stoch_k"] = 0.40
+        df["stoch_d"] = 0.35
+        df["osc_k"] = 45.0
+        df["osc_d"] = 40.0
+    else:
+        df["open"] = 1.08800
+        df["close"] = 1.08750
+        df["high"] = 1.08820
+        df["low"] = 1.08720
+        df["ema_20"] = 1.08780
+        df["ema_50"] = 1.08900
+        df["ema_200"] = 1.09100
+        df["vwap"] = 1.08810
+        df["rsi"] = 48.0
+        df["rsi_7"] = 52.0
+        df["macd"] = -0.0003
+        df["macd_signal"] = -0.0002
+        df["macd_hist"] = -0.0001
+        df["bb_upper"] = 1.08950
+        df["bb_middle"] = 1.08800
+        df["bb_lower"] = 1.08650
+        df["bb_pct"] = 0.35
+        df["atr"] = 0.00050
+        df["adx"] = 24.0
+        df["adx_pos"] = 14.0
+        df["adx_neg"] = 28.0
+        df["stoch_k"] = 0.60
+        df["stoch_d"] = 0.65
+        df["osc_k"] = 55.0
+        df["osc_d"] = 60.0
+    return df
+
+
+def test_eurusd_risk_guard_blocks_high_spread_and_eur_news():
+    now_utc = datetime(2026, 11, 26, 13, 10, tzinfo=timezone.utc)
+    eur_news = [
+        {
+            "title": "ECB Monetary Policy Statement",
+            "country": "EUR",
+            "impact": "High",
+            "date_utc": "2026-11-26T13:25:00Z",
+            "tehran_time": "16:55",
+        }
+    ]
+    tight_price = {"price": 1.09250, "bid": 1.09248, "ask": 1.09252, "change_24h": 0.2}
+    r_news = assess_market_risk(
+        tight_price,
+        eur_news,
+        now_utc=now_utc,
+        news_window_before_min=30,
+        news_window_after_min=30,
+        max_spread_alert=1.2,
+        pip_size=0.0001,
+        spread_digits=1,
+        currencies=("USD", "EUR"),
+        block_on_warning=True,
+    )
+    assert r_news["blocked"] is True
+    assert r_news["spread"] == 0.4
+    assert r_news["spread_unit"] == "pips"
+    assert "EUR" in r_news["news_warning"]
+
+    wide_price = {"price": 1.09250, "bid": 1.09240, "ask": 1.09258, "change_24h": 0.2}
+    r_spread = assess_market_risk(
+        wide_price,
+        [],
+        now_utc=now_utc,
+        max_spread_alert=1.2,
+        pip_size=0.0001,
+        spread_digits=1,
+        currencies=("USD", "EUR"),
+        block_on_warning=True,
+    )
+    assert r_spread["blocked"] is True
+    assert r_spread["spread"] == 1.8
+    assert "pips" in r_spread["spread_warning"]
+
+
+def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
+    from strategies.eurusd_engine import (
+        can_send_eurusd_signal,
+        record_eurusd_signal,
+        scan_eurusd_engines,
+    )
+
+    # Build a synthetic weekday 15m/5m session on 2026-11-26 (Thursday)
+    df1h = _make_eurusd_indicator_df(220, "1h", bullish=True, start_utc="2026-11-15 00:00:00")
+
+    # 30m bars covering prior day + Asian session 00:00..06:30 (range 1.09000..1.09200 = 20 pips) + 07:00 breakout
+    idx30 = pd.date_range("2026-11-25 14:00:00", periods=37, freq="30min")  # up to 08:00? -> 37*30m = 18.5h -> 07:30 forming, 07:00 closed
+    df30 = pd.DataFrame(index=idx30)
+    df30["open"] = 1.09100
+    df30["high"] = 1.09200
+    df30["low"] = 1.09000
+    df30["close"] = 1.09120
+    df30["vwap"] = 1.09150
+    df30["atr"] = 0.00060
+    df30["adx"] = 23.0
+    # 07:00 closed bar (iloc[-2]) breaks above 1.09200 + 1 pip = 1.09210
+    df30.iloc[-2, df30.columns.get_loc("open")] = 1.09180
+    df30.iloc[-2, df30.columns.get_loc("close")] = 1.09230
+    df30.iloc[-2, df30.columns.get_loc("high")] = 1.09240
+
+    # M5 df with H1 aligned pullback setup at iloc[-2] (2026-11-26 07:25 UTC)
+    df5 = _make_eurusd_indicator_df(220, "5min", bullish=True, start_utc="2026-11-25 13:15:00")
+    df5.iloc[-3, df5.columns.get_loc("osc_k")] = 38.0
+    df5.iloc[-3, df5.columns.get_loc("osc_d")] = 42.0
+    df5.iloc[-2, df5.columns.get_loc("low")] = 1.09210  # <= ema_20 (1.09220) + 1.5 pips
+    df5.iloc[-2, df5.columns.get_loc("open")] = 1.09215
+    df5.iloc[-2, df5.columns.get_loc("close")] = 1.09245  # > open & > vwap (1.09190)
+    df5.iloc[-2, df5.columns.get_loc("osc_k")] = 46.0
+    df5.iloc[-2, df5.columns.get_loc("osc_d")] = 41.0
+
+    df15 = _make_eurusd_indicator_df(60, "15min", bullish=True, start_utc="2026-11-25 12:00:00")
+    now_eval = datetime(2026, 11, 26, 7, 32, tzinfo=timezone.utc)
+
+    cands, htf_text, _ = scan_eurusd_engines(df1h, df30, df15, df5, live_price=1.09240, now_utc=now_eval)
+    names = [c.strategy_name for c in cands]
+    assert "شکست رنج آسیا (30M)" in names
+    assert "پولبک روند + VWAP (5M)" in names
+    assert "صعودی" in htf_text
+
+    sig30 = next(c for c in cands if c.strategy_name == "شکست رنج آسیا (30M)")
+    assert sig30.symbol == "EUR/USD"
+    assert sig30.decimals == 5
+    assert round((sig30.entry - sig30.stop_loss) / 0.0001, 1) >= 8.0
+
+    # Formatter shows 5 decimals, pips, and no '$' on EUR/USD prices
+    msg = format_signal(sig30, {"price": 1.09240, "change_24h": 0.25, "source": "OANDA:EURUSD"}, risk_info={"spread": 0.3, "spread_unit": "pips"})
+    assert "1.09240" in msg
+    assert "pips" in msg
+    assert "$1.09" not in msg
+
+    # Session dedup + 30m cooldown
+    st = load_state(str(tmp_path / "eurusd_state.json"))
+    assert can_send_eurusd_signal(sig30, st, now_utc=now_eval)[0] is True
+    record_eurusd_signal(sig30, st, now_utc=now_eval)
+    assert can_send_eurusd_signal(sig30, st, now_utc=now_eval + timedelta(minutes=5))[0] is False
+
+    # End-to-end run_eurusd_scan exports 5-decimal JSON & blocks when spread > 1.2 pips
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+    monkeypatch.setattr(scan_runner, "get_eurusd_4h", lambda: df1h)
+    monkeypatch.setattr(scan_runner, "get_eurusd_1h", lambda: df1h)
+    monkeypatch.setattr(scan_runner, "get_eurusd_30m", lambda: df30)
+    monkeypatch.setattr(scan_runner, "get_eurusd_15m", lambda: df15)
+    monkeypatch.setattr(scan_runner, "get_eurusd_5m", lambda: df5)
+    monkeypatch.setattr(scan_runner, "calculate_indicators", lambda d: d)
+    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+    monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
+    monkeypatch.setattr(scan_runner, "save_state", lambda s, path=None: save_state(s, str(tmp_path / "eurusd_state2.json")))
+
+    # Wide spread -> blocked!
+    monkeypatch.setattr(scan_runner, "get_eurusd_price", lambda: {"price": 1.09240, "bid": 1.09230, "ask": 1.09250, "change_24h": 0.2, "source": "TEST"})
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    bot.get_scan_inline_keyboard.return_value = {}
+    scan_runner.run_eurusd_scan(bot, is_manual=False, state=load_state(str(tmp_path / "eurusd_state2.json")))
+    bot.send_message.assert_not_called()
+    exported = json.loads(out_path.read_text(encoding="utf-8"))
+    assert exported["market"]["symbol"] == "EUR/USD"
+    assert exported["market"]["decimals"] == 5
+    assert "مسدود" in exported["market"]["reason_1h"]
+
 
 
 

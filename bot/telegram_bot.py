@@ -3,6 +3,8 @@ import re
 import requests
 from typing import Optional, Dict, Any, Union, List
 
+from config import ENABLE_EURUSD_SIGNALS, ENABLE_GOLD_SIGNALS
+
 logger = logging.getLogger(__name__)
 
 _TOKEN_URL_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
@@ -53,9 +55,14 @@ class TelegramBot:
 
     def get_main_keyboard(self) -> Dict[str, Any]:
         """Persistent bottom keyboard with scan button."""
+        scan_label = (
+            "🔍 همین الان اسکن کن (EUR/USD)"
+            if ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+            else "🔍 همین الان اسکن کن (طلا)"
+        )
         return {
             "keyboard": [
-                [{"text": "🔍 همین الان اسکن کن (طلا)"}],
+                [{"text": scan_label}],
                 [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "ℹ️ راهنما"}]
             ],
             "resize_keyboard": True,

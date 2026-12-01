@@ -9,6 +9,7 @@ import logging
 from typing import Callable, Union, List
 
 from bot.telegram_bot import redact_secrets
+from config import ENABLE_EURUSD_SIGNALS, ENABLE_GOLD_SIGNALS
 
 
 logger = logging.getLogger("listener")
@@ -81,7 +82,7 @@ def start_listener(token: str, chat_ids: Union[str, List[str]],
                     if sender_id not in allowed_ids:
                         continue
 
-                    if text in ("🔍 همین الان اسکن کن (طلا)", "/scan", "اسکن"):
+                    if text in ("🔍 همین الان اسکن کن (EUR/USD)", "🔍 همین الان اسکن کن (طلا)", "/scan", "اسکن"):
                         logger.info(f"Received manual scan request from {sender_id}")
                         threading.Thread(
                             target=on_scan_request,
@@ -96,13 +97,17 @@ def start_listener(token: str, chat_ids: Union[str, List[str]],
                             daemon=True,
                         ).start()
                     elif text in ("/start", "ℹ️ راهنما", "/help"):
+                        is_fx_only = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+                        scan_btn = "🔍 همین الان اسکن کن (EUR/USD)" if is_fx_only else "🔍 همین الان اسکن کن (طلا)"
                         welcome_text = (
-                            "👋 *به ربات سیگنال طلا خوش آمدید!*\n"
+                            "👋 *به ربات سیگنال یورو/دلار (EUR/USD) خوش آمدید!*\n"
                             "━━━━━━━━━━━━━━━━━━━━\n"
-                            "این ربات از ساعت ۱۰ صبح تا ۱۲ شب، هر ۵ دقیقه بازار طلا را روی ۴ تایم‌فریم (5M/15M/30M/1H) با فیلتر روند 4H اسکن می‌کند.\n\n"
+                            "این ربات در سشن‌های فعال لندن و نیویورک هر ۵ دقیقه بازار EUR/USD را با ۲ موتور هم‌راستا با روند H1 و VWAP اسکن می‌کند.\n\n"
                             "🔘 *دکمه‌های اختصاصی:*\n"
-                            "• با زدن دکمه *«🔍 همین الان اسکن کن (طلا)»* در پایین صفحه، وضعیت لحظه‌ای طلا و سیگنال فوری دریافت می‌کنید.\n"
-                            "• با زدن *«📊 خلاصه وضعیت بازار»* تغییرات ۲۴ ساعته و اخبار طلا را می‌بینید."
+                            f"• با زدن دکمه *«{scan_btn}»* وضعیت لحظه‌ای و سیگنال فوری دریافت می‌کنید.\n"
+                            "• با زدن *«📊 خلاصه وضعیت بازار»* تغییرات ۲۴ ساعته و اخبار مهم یورو/دلار را می‌بینید."
+                            if is_fx_only
+                            else "👋 *به ربات سیگنال خوش آمدید!*"
                         )
                         payload = {
                             "chat_id": sender_id,
@@ -110,7 +115,7 @@ def start_listener(token: str, chat_ids: Union[str, List[str]],
                             "parse_mode": "Markdown",
                             "reply_markup": {
                                 "keyboard": [
-                                    [{"text": "🔍 همین الان اسکن کن (طلا)"}],
+                                    [{"text": scan_btn}],
                                     [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "ℹ️ راهنما"}]
                                 ],
                                 "resize_keyboard": True,

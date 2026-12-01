@@ -44,11 +44,26 @@ def validate_telegram_config() -> tuple[str, list[str]]:
         )
     return TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS
 
-# ===== Gold =====
+# ===== Gold (disabled by default until strategy overhaul) =====
 GOLD_SYMBOL = "OANDA:XAUUSD"
 ENABLE_GOLD_SIGNALS = os.getenv("ENABLE_GOLD_SIGNALS", "false").strip().lower() in (
     "1", "true", "yes", "on"
 )
+
+# ===== EUR/USD =====
+EURUSD_SYMBOL = "OANDA:EURUSD"
+ENABLE_EURUSD_SIGNALS = os.getenv("ENABLE_EURUSD_SIGNALS", "true").strip().lower() in (
+    "1", "true", "yes", "on"
+)
+EURUSD_PIP               = 0.0001
+EURUSD_DECIMALS          = 5
+EURUSD_UTC_START_HOUR    = 7     # 07:00 UTC (London Open)
+EURUSD_UTC_END_HOUR      = 16    # Last entry before 16:00 UTC (NY morning/overlap)
+EURUSD_DEDUP_MINUTES     = 30    # Min gap between same-direction EUR/USD signals
+EURUSD_MAX_SPREAD_PIPS   = 1.2   # Block entries when spread > 1.2 pips
+EURUSD_NEWS_BEFORE_MIN   = 30    # Block entries 30m before High-impact EUR/USD news
+EURUSD_NEWS_AFTER_MIN    = 30    # Block entries 30m after High-impact EUR/USD news
+EURUSD_STATE_FILE        = "state_eurusd.json"
 
 # ===== Timezone =====
 TIMEZONE = pytz.timezone("Asia/Tehran")

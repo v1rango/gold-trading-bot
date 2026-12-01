@@ -92,7 +92,7 @@ def _fetch_economic_news(existing_news: Optional[List[dict]] = None) -> List[dic
         for ev in raw_events:
             country = str(ev.get("country", "")).upper()
             impact = str(ev.get("impact", "")).strip()
-            if country != "USD" or impact not in ("High", "Medium"):
+            if country not in ("USD", "EUR") or impact not in ("High", "Medium"):
                 continue
 
             date_raw = ev.get("date", "")
@@ -149,24 +149,25 @@ def _fetch_economic_news(existing_news: Optional[List[dict]] = None) -> List[dic
         return fallback
 
 
-def _extract_tf_snapshot(df: Optional[pd.DataFrame]) -> Dict[str, Any]:
+def _extract_tf_snapshot(df: Optional[pd.DataFrame], price_decimals: int = 2) -> Dict[str, Any]:
     if df is None or df.empty:
         return {}
     row = df.iloc[-1]
     return {
-        "close": _safe_float(row.get("close")),
+        "close": _safe_float(row.get("close"), price_decimals),
         "rsi": _safe_float(row.get("rsi"), 1),
         "rsi_7": _safe_float(row.get("rsi_7"), 1),
-        "ema_20": _safe_float(row.get("ema_20")),
-        "ema_50": _safe_float(row.get("ema_50")),
-        "ema_200": _safe_float(row.get("ema_200")),
-        "atr": _safe_float(row.get("atr")),
+        "ema_20": _safe_float(row.get("ema_20"), price_decimals),
+        "ema_50": _safe_float(row.get("ema_50"), price_decimals),
+        "ema_200": _safe_float(row.get("ema_200"), price_decimals),
+        "atr": _safe_float(row.get("atr"), price_decimals),
         "adx": _safe_float(row.get("adx"), 1),
         "osc_k": _safe_float(row.get("osc_k"), 1),
         "osc_d": _safe_float(row.get("osc_d"), 1),
-        "bb_upper": _safe_float(row.get("bb_upper")),
-        "bb_lower": _safe_float(row.get("bb_lower")),
-        "macd_hist": _safe_float(row.get("macd_hist"), 3),
+        "bb_upper": _safe_float(row.get("bb_upper"), price_decimals),
+        "bb_lower": _safe_float(row.get("bb_lower"), price_decimals),
+        "vwap": _safe_float(row.get("vwap"), price_decimals),
+        "macd_hist": _safe_float(row.get("macd_hist"), 5 if price_decimals >= 4 else 3),
     }
 
 
@@ -277,6 +278,8 @@ def export_dashboard_snapshot(
     emitted_signals: Optional[List[Any]] = None,
     risk_info: Optional[Dict[str, Any]] = None,
     news_items: Optional[List[dict]] = None,
+    symbol: str = "XAU/USD",
+    price_decimals: int = 2,
 ) -> List[dict]:
     """Update persistent dashboard history and write static JSON for GitHub Pages."""
     history = _load_history()
@@ -296,17 +299,21 @@ def export_dashboard_snapshot(
         passed_reasons = [
             f"{c.name}: {c.detail}" for c in getattr(sig, "checks", []) if c.passed
         ][:4]
+        dec = int(getattr(sig, "decimals", price_decimals))
+        sig_sym = getattr(sig, "symbol", symbol)
         entry = {
             "id": sig_id,
+            "symbol": sig_sym,
+            "decimals": dec,
             "signal_num": int(sig.signal_num) if getattr(sig, "signal_num", None) is not None else None,
             "timestamp_utc": ts_utc_iso,
             "timestamp_tehran": ts_tehran_str,
             "strategy_name": sig.strategy_name,
             "timeframe": sig.timeframe,
             "direction": sig.direction,
-            "entry": round(float(sig.entry), 2),
-            "stop_loss": round(float(sig.stop_loss), 2),
-            "take_profit": round(float(sig.take_profit), 2),
+            "entry": round(float(sig.entry), dec),
+            "stop_loss": round(float(sig.stop_loss), dec),
+            "take_profit": round(float(sig.take_profit), dec),
             "rr_ratio": round(float(sig.rr_ratio), 2),
             "win_probability": round(float(sig.win_probability), 1),
             "confluence": int(getattr(sig, "confluence", 0)),
@@ -324,10 +331,13 @@ def export_dashboard_snapshot(
     risk = risk_info or {}
 
     market_snapshot = {
+        "symbol": symbol,
+        "decimals": price_decimals,
         "price": price.get("price"),
         "bid": price.get("bid"),
         "ask": price.get("ask"),
         "spread": risk.get("spread"),
+        "spread_unit": risk.get("spread_unit", "$"),
         "spread_warning": risk.get("spread_warning", ""),
         "news_warning": risk.get("news_warning", ""),
         "change_24h": price.get("change_24h", 0.0),
@@ -335,11 +345,11 @@ def export_dashboard_snapshot(
         "htf_bias": htf_bias,
         "htf_text": htf_text,
         "reason_1h": reason_1h,
-        "indicators_4h": _extract_tf_snapshot(df4h),
-        "indicators_1h": _extract_tf_snapshot(df1h),
-        "indicators_30m": _extract_tf_snapshot(df30m),
-        "indicators_15m": _extract_tf_snapshot(df15m),
-        "indicators_5m": _extract_tf_snapshot(df5m),
+        "indicators_4h": _extract_tf_snapshot(df4h, price_decimals),
+        "indicators_1h": _extract_tf_snapshot(df1h, price_decimals),
+        "indicators_30m": _extract_tf_snapshot(df30m, price_decimals),
+        "indicators_15m": _extract_tf_snapshot(df15m, price_decimals),
+        "indicators_5m": _extract_tf_snapshot(df5m, price_decimals),
     }
 
     payload = {

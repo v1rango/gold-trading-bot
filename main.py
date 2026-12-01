@@ -17,12 +17,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger("main")
 
-from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS, validate_telegram_config
+from config import (
+    ENABLE_EURUSD_SIGNALS,
+    ENABLE_GOLD_SIGNALS,
+    EURUSD_DECIMALS,
+    TELEGRAM_BOT_TOKEN,
+    TELEGRAM_CHAT_IDS,
+    validate_telegram_config,
+)
+from data.eurusd import get_eurusd_1h, get_eurusd_price
 from data.gold import get_gold_1h, get_gold_4h, get_gold_price
 from data.news import fetch_news
+from strategies.eurusd_engine import get_eurusd_htf_bias
 from strategies.indicators import calculate_indicators
 from strategies.multi_engine import get_htf_bias
-from strategies.scan_runner import run_gold_scan
+from strategies.scan_runner import run_eurusd_scan, run_gold_scan
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
 from bot.formatter import (
     format_daily_summary, format_startup,
@@ -34,26 +43,37 @@ from scheduler.runner import setup_scheduler
 bot: TelegramBot | None = None
 
 
-def scan_gold(is_manual: bool = False, target_chat_id: str | None = None) -> None:
+def scan_market(is_manual: bool = False, target_chat_id: str | None = None) -> None:
     logger.info("=" * 55)
-    logger.info(f"Gold scan started (manual={is_manual}) …")
+    logger.info(f"Market scan started (manual={is_manual}) …")
     try:
         assert bot is not None
-        run_gold_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
+        if ENABLE_EURUSD_SIGNALS:
+            run_eurusd_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
+        if ENABLE_GOLD_SIGNALS:
+            run_gold_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
     except Exception as exc:
         safe_err = redact_secrets(exc, TELEGRAM_BOT_TOKEN)
         logger.error(f"Scan error: {safe_err}", exc_info=True)
         if is_manual and bot is not None:
-            bot.send_message(f"⚠️ خطا در اسکن طلا:\n`{safe_err[:200]}`", chat_id=target_chat_id)
+            bot.send_message(f"⚠️ خطا در اسکن بازار:\n`{safe_err[:200]}`", chat_id=target_chat_id)
 
 
 def daily_summary(target_chat_id: str | None = None) -> None:
     try:
         assert bot is not None
-        price = get_gold_price()
+        is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+        price = get_eurusd_price() if is_fx else get_gold_price()
         news  = fetch_news()
-        gold_news = [n for n in news if n["type"] == "GOLD"] or news[:3]
-        bot.send_message(format_daily_summary(price, gold_news), chat_id=target_chat_id)
+        bot.send_message(
+            format_daily_summary(
+                price,
+                news[:5],
+                symbol="EUR/USD" if is_fx else "XAU/USD",
+                decimals=EURUSD_DECIMALS if is_fx else 2,
+            ),
+            chat_id=target_chat_id,
+        )
         logger.info("Daily summary sent.")
     except Exception as exc:
         logger.error(f"Daily summary error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
@@ -62,14 +82,19 @@ def daily_summary(target_chat_id: str | None = None) -> None:
 def send_wakeup() -> None:
     try:
         assert bot is not None
-        df4h = calculate_indicators(get_gold_4h())
-        df1h = calculate_indicators(get_gold_1h())
-        price = get_gold_price()
-        _, htf_bias = get_htf_bias(df4h, df1h)
-        bot.send_message(
-            format_wakeup_message(price, df1h.iloc[-1], htf_bias=htf_bias),
-            reply_markup=bot.get_main_keyboard(),
-        )
+        is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+        if is_fx:
+            df1h = calculate_indicators(get_eurusd_1h())
+            price = get_eurusd_price()
+            _, htf_bias = get_eurusd_htf_bias(df1h)
+            msg = format_wakeup_message(price, df1h.iloc[-1], htf_bias=htf_bias, symbol="EUR/USD", decimals=EURUSD_DECIMALS)
+        else:
+            df4h = calculate_indicators(get_gold_4h())
+            df1h = calculate_indicators(get_gold_1h())
+            price = get_gold_price()
+            _, htf_bias = get_htf_bias(df4h, df1h)
+            msg = format_wakeup_message(price, df1h.iloc[-1], htf_bias=htf_bias)
+        bot.send_message(msg, reply_markup=bot.get_main_keyboard())
         logger.info("Wakeup message sent.")
     except Exception as exc:
         logger.error(f"Wakeup error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
@@ -78,8 +103,10 @@ def send_wakeup() -> None:
 def send_sleep() -> None:
     try:
         assert bot is not None
-        price = get_gold_price()
-        bot.send_message(format_sleep_message(price), reply_markup=bot.get_main_keyboard())
+        is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+        price = get_eurusd_price() if is_fx else get_gold_price()
+        msg = format_sleep_message(price, symbol="EUR/USD" if is_fx else "XAU/USD", decimals=EURUSD_DECIMALS if is_fx else 2)
+        bot.send_message(msg, reply_markup=bot.get_main_keyboard())
         logger.info("Sleep message sent.")
     except Exception as exc:
         logger.error(f"Sleep notice error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
@@ -87,7 +114,8 @@ def send_sleep() -> None:
 
 def main() -> None:
     global bot
-    logger.info("Starting Gold Trading Bot …")
+    is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+    logger.info("Starting Trading Bot …")
 
     token, chat_ids = validate_telegram_config()
     token_filter = TokenRedactingFilter(token)
@@ -99,18 +127,18 @@ def main() -> None:
         logger.critical("Telegram connection failed — check token!")
         sys.exit(1)
 
-    bot.send_message(format_startup(), reply_markup=bot.get_main_keyboard())
+    bot.send_message(format_startup("EUR/USD" if is_fx else "XAU/USD"), reply_markup=bot.get_main_keyboard())
     logger.info("Startup message sent with main keyboard.")
 
     listener_thread = threading.Thread(
         target=start_listener,
-        args=(token, chat_ids, scan_gold, daily_summary),
+        args=(token, chat_ids, scan_market, daily_summary),
         daemon=True,
     )
     listener_thread.start()
     logger.info("Telegram interactive listener thread started.")
 
-    scheduler = setup_scheduler(lambda: scan_gold(is_manual=False), send_wakeup, send_sleep)
+    scheduler = setup_scheduler(lambda: scan_market(is_manual=False), send_wakeup, send_sleep)
     logger.info("Scheduler running (every 5 min, 10:00-00:00 Tehran). Ctrl+C to stop.")
     try:
         scheduler.start()

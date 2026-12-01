@@ -6,9 +6,33 @@ import logging
 import threading
 from typing import Optional
 
-from config import ENABLE_GOLD_SIGNALS, TIMEZONE
+from config import (
+    ENABLE_EURUSD_SIGNALS,
+    ENABLE_GOLD_SIGNALS,
+    EURUSD_DECIMALS,
+    EURUSD_MAX_SPREAD_PIPS,
+    EURUSD_NEWS_AFTER_MIN,
+    EURUSD_NEWS_BEFORE_MIN,
+    EURUSD_PIP,
+    EURUSD_STATE_FILE,
+    TIMEZONE,
+)
+from data.eurusd import (
+    get_eurusd_15m,
+    get_eurusd_1h,
+    get_eurusd_30m,
+    get_eurusd_4h,
+    get_eurusd_5m,
+    get_eurusd_price,
+)
 from data.gold import (
     get_gold_4h, get_gold_1h, get_gold_30m, get_gold_15m, get_gold_5m, get_gold_price,
+)
+from strategies.eurusd_engine import (
+    can_send_eurusd_signal,
+    get_eurusd_htf_bias,
+    record_eurusd_signal,
+    scan_eurusd_engines,
 )
 from strategies.indicators import calculate_indicators
 from strategies.multi_engine import (
@@ -136,3 +160,146 @@ def run_gold_scan(
         logger.info("Manual scan status sent to Telegram.")
     elif not sent_any:
         logger.info(f"Scan finished silently | {htf_text} | {reason_1h}")
+
+
+def run_eurusd_scan(
+    bot: TelegramBot,
+    is_manual: bool = False,
+    send_wakeup_msg: bool = False,
+    target_chat_id: Optional[str] = None,
+    state: Optional[dict] = None,
+    now: Optional[datetime] = None,
+) -> None:
+    """Fetch 4H/1H/30M/15M/5M Spot EUR/USD data, enforce blocking risk guard, scan engines, and alert Telegram."""
+    df4h  = calculate_indicators(get_eurusd_4h())
+    df1h  = calculate_indicators(get_eurusd_1h())
+    df30m = calculate_indicators(get_eurusd_30m())
+    df15m = calculate_indicators(get_eurusd_15m())
+    df5m  = calculate_indicators(get_eurusd_5m())
+    price = get_eurusd_price()
+
+    htf_dir, htf_text = get_eurusd_htf_bias(df1h)
+    htf_bias = {"BUY": "BULLISH", "SELL": "BEARISH"}.get(htf_dir, "NEUTRAL")
+
+    try:
+        news_items = get_economic_calendar()
+    except Exception:
+        news_items = []
+    risk_info = assess_market_risk(
+        price,
+        news_items,
+        news_window_before_min=EURUSD_NEWS_BEFORE_MIN,
+        news_window_after_min=EURUSD_NEWS_AFTER_MIN,
+        max_spread_alert=EURUSD_MAX_SPREAD_PIPS,
+        pip_size=EURUSD_PIP,
+        spread_digits=1,
+        currencies=("USD", "EUR"),
+        block_on_warning=True,
+    )
+
+    if not ENABLE_EURUSD_SIGNALS:
+        candidates = []
+        reason = "سیگنال‌دهی EUR/USD موقتاً غیرفعال است"
+        logger.info("EUR/USD signals disabled (ENABLE_EURUSD_SIGNALS=False).")
+    elif risk_info.get("blocked"):
+        candidates = []
+        reason = f"ورود مسدود شد: {risk_info['block_reason']}"
+        logger.info(f"EUR/USD scan blocked by risk guard: {risk_info['block_reason']}")
+    else:
+        candidates, htf_text, reason = scan_eurusd_engines(
+            df1h, df30m, df15m, df5m, live_price=price["price"],
+        )
+
+    with _STATE_LOCK:
+        if state is None:
+            state = load_state(EURUSD_STATE_FILE)
+
+        if send_wakeup_msg:
+            if bot.send_message(
+                format_wakeup_message(
+                    price,
+                    df1h.iloc[-1],
+                    htf_bias=htf_text,
+                    symbol="EUR/USD",
+                    decimals=EURUSD_DECIMALS,
+                ),
+                reply_markup=bot.get_main_keyboard(),
+                chat_id=target_chat_id,
+            ):
+                ref_now = now or datetime.now(TIMEZONE)
+                state["last_wakeup_date"] = ref_now.strftime("%Y-%m-%d")
+                logger.info("EUR/USD wakeup message sent.")
+
+        sent_any = False
+        emitted_signals = []
+
+        for sig in candidates:
+            if is_manual:
+                allowed, skip_msg = True, ""
+            else:
+                allowed, skip_msg = can_send_eurusd_signal(sig, state)
+
+            if not allowed:
+                logger.info(f"Skipped EUR/USD {sig.strategy_name} ({sig.direction}): {skip_msg}")
+                continue
+
+            next_num = int(state.get("last_signal_num", 0)) + 1
+            sig.signal_num = next_num
+
+            logger.info(
+                f"EUR/USD Signal triggered: #{next_num} [{sig.strategy_name}] {sig.direction} "
+                f"entry={sig.entry:.5f} TP={sig.take_profit:.5f} SL={sig.stop_loss:.5f} RR={sig.rr_ratio}"
+            )
+            msg = format_signal(sig, price, risk_info=risk_info)
+            if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id):
+                state["last_signal_num"] = next_num
+                if not is_manual:
+                    record_eurusd_signal(sig, state)
+                emitted_signals.append(sig)
+                sent_any = True
+                if is_manual:
+                    break
+
+        save_state(state, EURUSD_STATE_FILE)
+
+        lifecycle_events = []
+        try:
+            lifecycle_events = export_dashboard_snapshot(
+                price=price,
+                df4h=df4h,
+                df1h=df1h,
+                df30m=df30m,
+                df15m=df15m,
+                df5m=df5m,
+                htf_bias=htf_bias,
+                htf_text=htf_text,
+                reason_1h=reason,
+                emitted_signals=emitted_signals,
+                risk_info=risk_info,
+                news_items=news_items,
+                symbol="EUR/USD",
+                price_decimals=EURUSD_DECIMALS,
+            ) or []
+        except Exception as e:
+            logger.warning(f"EUR/USD dashboard export warning (non-fatal): {e}")
+
+    for ev in lifecycle_events:
+        try:
+            bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+        except Exception as e:
+            logger.warning(f"EUR/USD lifecycle alert warning: {e}")
+
+    if not sent_any and is_manual:
+        status_msg = format_manual_status(
+            price,
+            df1h.iloc[-1],
+            reason,
+            htf_bias=htf_text,
+            symbol="EUR/USD",
+            decimals=EURUSD_DECIMALS,
+            engine_note="در حال رصد ۲ موتور EUR/USD (30M شکست رنج آسیا + 5M پولبک VWAP) — فعلاً ستاپ باکیفیت آماده نیست.",
+        )
+        bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+        logger.info("Manual EUR/USD scan status sent to Telegram.")
+    elif not sent_any:
+        logger.info(f"EUR/USD scan finished silently | {htf_text} | {reason}")

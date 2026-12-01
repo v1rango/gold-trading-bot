@@ -12,7 +12,12 @@ import math
 
 import pandas as pd
 
-from config import DEDUP_MINUTES, TIMEZONE
+from config import DEDUP_MINUTES, EURUSD_DECIMALS, EURUSD_DEDUP_MINUTES, TIMEZONE
+from strategies.eurusd_engine import (
+    can_send_eurusd_signal,
+    record_eurusd_signal,
+    scan_eurusd_engines,
+)
 from strategies.indicators import calculate_indicators
 from strategies.multi_engine import can_send_signal, record_signal, scan_all_engines
 from strategies.signals import TradingSignal
@@ -105,6 +110,7 @@ def _simulate_trade_exit(
     future_bars: pd.DataFrame,
     spread_points: float = 0.0,
     move_to_be_at_1r: bool = False,
+    flat_hour_utc: Optional[int] = None,
 ) -> Tuple[float, pd.Timestamp, str]:
     """Simulate bar-by-bar exit with pessimistic SL-first ordering inside a bar."""
     half_spread = spread_points / 2.0
@@ -123,6 +129,8 @@ def _simulate_trade_exit(
 
     moved_to_be = False
     for ts, bar in future_bars.iterrows():
+        if flat_hour_utc is not None and ts.hour >= flat_hour_utc:
+            return float(bar["open"]), ts, "TIME_STOP"
         hi = float(bar["high"])
         lo = float(bar["low"])
         if sig.direction == "BUY":
@@ -160,17 +168,22 @@ def run_backtest(
     df4h: Optional[pd.DataFrame] = None,
     strategy_fn: Optional[Callable[..., List[TradingSignal]]] = None,
     active_hours_tehran: Optional[Tuple[int, int]] = (10, 24),
+    active_hours_utc: Optional[Tuple[int, int]] = None,
     spread_points: float = 0.40,
     enforce_cooldown: bool = True,
     single_position_only: bool = True,
     move_to_be_at_1r: bool = False,
     min_warmup_4h: int = 205,
+    symbol: str = "XAUUSD",
+    flat_hour_utc: Optional[int] = None,
 ) -> BacktestReport:
     """
     Run a zero-lookahead historical backtest on 5m base bars.
-    If `strategy_fn` is None, runs the live `scan_all_engines` portfolio.
-    Custom `strategy_fn(s4h, s1h, s30m, s15m, s5m, live_price)` should return List[TradingSignal].
+    Supports `symbol="XAUUSD"` and `symbol="EURUSD"`.
     """
+    is_fx = symbol.upper() in ("EURUSD", "EUR/USD")
+    price_decimals = EURUSD_DECIMALS if is_fx else 2
+
     base_5m = df5m.sort_index()
     if getattr(base_5m.index, "tz", None) is not None:
         base_5m.index = base_5m.index.tz_convert("UTC").tz_localize(None)
@@ -187,12 +200,15 @@ def run_backtest(
     ind1h = calculate_indicators(d1h)
     ind4h = calculate_indicators(d4h)
 
-    state: dict = {"last_dir_utc": {}, "last_engine_bar": {}}
+    state: dict = {"last_dir_utc": {}, "last_engine_bar": {}, "fired_sessions": []}
     trades: List[BacktestTrade] = []
     active_until: Optional[pd.Timestamp] = None
 
     def _default_eval(s4, s1, s30, s15, s5, live_price, now_utc=None):
-        cands, _, _ = scan_all_engines(s4, s1, s30, s15, s5, live_price=live_price, now_utc=now_utc)
+        if is_fx:
+            cands, _, _ = scan_eurusd_engines(s1, s30, s15, s5, live_price=live_price, now_utc=now_utc)
+        else:
+            cands, _, _ = scan_all_engines(s4, s1, s30, s15, s5, live_price=live_price, now_utc=now_utc)
         return cands
 
     # Walk closed 5m bars from index 0..len-2 (need at least 1 future bar to simulate exit)
@@ -200,7 +216,11 @@ def run_backtest(
         bar_open = ind5.index[i]
         t_eval = bar_open + TF_DELTAS["5m"]
         th = _tehran_hour(t_eval)
-        if active_hours_tehran is not None:
+        if active_hours_utc is not None:
+            u_start, u_end = active_hours_utc
+            if not (u_start <= t_eval.hour < u_end):
+                continue
+        elif active_hours_tehran is not None:
             start_h, end_h = active_hours_tehran
             if not (start_h <= th < end_h):
                 continue
@@ -210,7 +230,7 @@ def run_backtest(
 
         s4 = _closed_slice_with_forming_tail(ind4h, t_eval, TF_DELTAS["4h"])
         s1 = _closed_slice_with_forming_tail(ind1h, t_eval, TF_DELTAS["1h"])
-        if len(s4) < min_warmup_4h or len(s1) < min_warmup_4h:
+        if (not is_fx and len(s4) < min_warmup_4h) or len(s1) < min_warmup_4h:
             continue
 
         s30 = _closed_slice_with_forming_tail(ind30, t_eval, TF_DELTAS["30m"])
@@ -235,7 +255,10 @@ def run_backtest(
 
         for sig in candidates:
             if enforce_cooldown:
-                ok, _ = can_send_signal(sig, state, now_utc=now_utc)
+                if is_fx:
+                    ok, _ = can_send_eurusd_signal(sig, state, now_utc=now_utc, cooldown_minutes=EURUSD_DEDUP_MINUTES)
+                else:
+                    ok, _ = can_send_signal(sig, state, now_utc=now_utc)
                 if not ok:
                     continue
 
@@ -244,6 +267,7 @@ def run_backtest(
                 future_bars,
                 spread_points=spread_points,
                 move_to_be_at_1r=move_to_be_at_1r,
+                flat_hour_utc=flat_hour_utc,
             )
 
             half_spread = spread_points / 2.0
@@ -261,18 +285,21 @@ def run_backtest(
                     direction=sig.direction,
                     strategy_name=sig.strategy_name,
                     timeframe=sig.timeframe,
-                    entry=round(fill, 2),
+                    entry=round(fill, price_decimals),
                     stop_loss=sig.stop_loss,
                     take_profit=sig.take_profit,
-                    exit_price=round(exit_price, 2),
+                    exit_price=round(exit_price, price_decimals),
                     outcome=outcome,
                     pnl_r=round(pnl_r, 3),
-                    pnl_points=round(raw_pts, 2),
+                    pnl_points=round(raw_pts / 0.0001 if is_fx else raw_pts, 2),
                     tehran_hour=th,
                 )
             )
             if enforce_cooldown:
-                record_signal(sig, state, now_utc=now_utc)
+                if is_fx:
+                    record_eurusd_signal(sig, state, now_utc=now_utc)
+                else:
+                    record_signal(sig, state, now_utc=now_utc)
             if single_position_only:
                 active_until = exit_ts
                 break
@@ -353,11 +380,11 @@ def _summarize_trades(trades: List[BacktestTrade]) -> BacktestReport:
     )
 
 
-def format_backtest_report(report: BacktestReport) -> str:
+def format_backtest_report(report: BacktestReport, unit: str = "$") -> str:
     lines = [
         "=" * 56,
         f"Trades: {report.total_trades} ({report.wins}W / {report.losses}L / {report.breakevens}BE)",
-        f"Win Rate: {report.win_rate:.1f}% | Net R: {report.net_r:+.2f}R ({report.net_points:+.2f}$)",
+        f"Win Rate: {report.win_rate:.1f}% | Net R: {report.net_r:+.2f}R ({report.net_points:+.1f} {unit})",
         f"Profit Factor: {report.profit_factor:.2f} | Expectancy: {report.expectancy_r:+.3f}R/trade",
         f"Max Drawdown: -{report.max_drawdown_r:.2f}R | Streaks: +{report.max_win_streak}W / -{report.max_loss_streak}L",
         "-" * 56,

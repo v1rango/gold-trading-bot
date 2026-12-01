@@ -21,11 +21,20 @@ logging.basicConfig(
 )
 logger = logging.getLogger("scanner")
 
-from config import TIMEZONE, START_HOUR, validate_telegram_config
+from config import (
+    ENABLE_EURUSD_SIGNALS,
+    ENABLE_GOLD_SIGNALS,
+    EURUSD_DECIMALS,
+    EURUSD_STATE_FILE,
+    START_HOUR,
+    TIMEZONE,
+    validate_telegram_config,
+)
+from data.eurusd import get_eurusd_price
 from data.gold import get_gold_price
 from data.dashboard_export import refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_gold_scan
+from strategies.scan_runner import run_eurusd_scan, run_gold_scan
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
 from bot.formatter import format_sleep_message
 
@@ -51,13 +60,16 @@ def send_sleep_if_needed(
     bot: TelegramBot,
     state: dict,
     now: Optional[datetime] = None,
+    state_path: Optional[str] = None,
 ) -> tuple[bool, bool]:
     """
-    Send goodnight message at most once per Tehran date using state.json.
+    Send goodnight message at most once per Tehran date using state file.
     Returns (sent_sleep_msg, should_deploy_dashboard).
     """
     now = now or datetime.now(TIMEZONE)
     today_str = now.strftime("%Y-%m-%d")
+    is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+    resolved_state_path = state_path or (EURUSD_STATE_FILE if is_fx else None)
 
     if state.get("last_sleep_date") == today_str:
         logger.info("Goodnight message already sent today; skipping.")
@@ -68,11 +80,19 @@ def send_sleep_if_needed(
             pass
         return False, changed
 
-    price = get_gold_price()
-    sent = bot.send_message(format_sleep_message(price), reply_markup=bot.get_main_keyboard())
+    price = get_eurusd_price() if is_fx else get_gold_price()
+    sleep_msg = format_sleep_message(
+        price,
+        symbol="EUR/USD" if is_fx else "XAU/USD",
+        decimals=EURUSD_DECIMALS if is_fx else 2,
+    )
+    sent = bot.send_message(sleep_msg, reply_markup=bot.get_main_keyboard())
     if sent:
         state["last_sleep_date"] = today_str
-        save_state(state)
+        if resolved_state_path:
+            save_state(state, resolved_state_path)
+        else:
+            save_state(state)
         logger.info("Goodnight message sent.")
     changed = sent
     try:
@@ -87,15 +107,21 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     """Smart Tehran-time handler for external 5-min cron triggers. Returns should_deploy."""
     now = now or datetime.now(TIMEZONE)
     wd = now.weekday()  # Mon=0 .. Fri=4, Sat=5, Sun=6
-    state = load_state()
+    is_fx_only = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+    state = load_state(EURUSD_STATE_FILE) if is_fx_only else load_state()
 
-    # 1. Midnight goodnight check (00:00 - 00:25 Tehran, Tue-Sat = end of Mon-Fri sessions)
-    if now.hour == 0 and now.minute <= 25 and wd in (1, 2, 3, 4, 5):
+    # 1. End-of-day sleep check
+    if is_fx_only:
+        # EUR/USD session wraps at 22:30 Tehran (19:00 UTC) Mon-Fri
+        if wd in (0, 1, 2, 3, 4) and now.hour == 22 and 30 <= now.minute <= 55:
+            _, should_deploy = send_sleep_if_needed(bot, state, now=now, state_path=EURUSD_STATE_FILE)
+            return should_deploy
+    elif now.hour == 0 and now.minute <= 25 and wd in (1, 2, 3, 4, 5):
         _, should_deploy = send_sleep_if_needed(bot, state, now=now)
         return should_deploy
 
-    # 2. Skip weekends (Sat/Sun) and overnight hours (00:26 - 09:59 Tehran)
-    if wd in (5, 6) or now.hour < START_HOUR:
+    # 2. Skip weekends (Sat/Sun) and off-hours
+    if wd in (5, 6) or now.hour < START_HOUR or (is_fx_only and (now.hour > 22 or (now.hour == 22 and now.minute >= 30))):
         logger.info(f"Auto-cron: Outside active market window ({now.strftime('%a %H:%M Tehran')}).")
         try:
             return refresh_dashboard_from_cache()
@@ -107,7 +133,11 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     if now.hour == START_HOUR and now.minute <= 25 and should_send_wakeup(state, now=now):
         send_wakeup = True
 
-    run_gold_scan(bot, is_manual=False, send_wakeup_msg=send_wakeup, state=state, now=now)
+    if ENABLE_EURUSD_SIGNALS:
+        run_eurusd_scan(bot, is_manual=False, send_wakeup_msg=send_wakeup, state=state, now=now)
+    if ENABLE_GOLD_SIGNALS:
+        gold_state = state if not is_fx_only else load_state()
+        run_gold_scan(bot, is_manual=False, send_wakeup_msg=(send_wakeup and not ENABLE_EURUSD_SIGNALS), state=gold_state, now=now)
     return True
 
 
@@ -134,7 +164,8 @@ def main():
     if args.sleep:
         logger.info("Sending goodnight message...")
         try:
-            state = load_state()
+            is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+            state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
             _, should_deploy = send_sleep_if_needed(bot, state)
             _set_github_output("should_deploy", "true" if should_deploy else "false")
         except Exception as e:
@@ -154,20 +185,30 @@ def main():
 
     logger.info("Starting multi-timeframe scan (4H/1H/30M/15M/5M)...")
     try:
-        state = load_state()
+        is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+        state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
         send_wakeup = False
         if args.wakeup:
             if should_send_wakeup(state):
                 send_wakeup = True
             else:
                 logger.info("Wakeup message already sent today; running scan without duplicate wakeup.")
-        run_gold_scan(bot, is_manual=args.manual, send_wakeup_msg=send_wakeup, state=state)
+        if ENABLE_EURUSD_SIGNALS:
+            run_eurusd_scan(bot, is_manual=args.manual, send_wakeup_msg=send_wakeup, state=state)
+        if ENABLE_GOLD_SIGNALS:
+            gold_state = state if not is_fx else load_state()
+            run_gold_scan(
+                bot,
+                is_manual=args.manual,
+                send_wakeup_msg=(send_wakeup and not ENABLE_EURUSD_SIGNALS),
+                state=gold_state,
+            )
         _set_github_output("should_deploy", "true")
     except Exception as e:
         safe_err = redact_secrets(e, token)
         logger.error(f"Error during scan: {safe_err}", exc_info=True)
         if args.manual or args.wakeup:
-            bot.send_message(f"⚠️ خطا در اسکن طلا:\n`{safe_err[:200]}`")
+            bot.send_message(f"⚠️ خطا در اسکن بازار:\n`{safe_err[:200]}`")
         sys.exit(1)
 
 

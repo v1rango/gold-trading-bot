@@ -25,9 +25,19 @@ def _prob_bar(prob: float) -> str:
     return "█" * filled + "░" * (10 - filled)
 
 
-def format_signal(sig: TradingSignal, gold_price: dict, risk_info: dict | None = None) -> str:
+def _format_price(val: float, decimals: int = 2, is_fx: bool = False) -> str:
+    if is_fx:
+        return f"{val:.{decimals}f}"
+    return f"${val:,.{decimals}f}"
+
+
+def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None = None) -> str:
     direction = sig.direction
     is_buy    = direction == "BUY"
+    sym       = getattr(sig, "symbol", "XAU/USD") or "XAU/USD"
+    decimals  = int(getattr(sig, "decimals", 5 if sym == "EUR/USD" else 2))
+    is_fx     = sym == "EUR/USD" or decimals >= 4
+    asset_fa  = "یورو/دلار (EUR/USD)" if sym == "EUR/USD" else "طلا"
 
     # Header
     dir_emoji = "🟢" if is_buy else "🔴"
@@ -38,12 +48,16 @@ def format_signal(sig: TradingSignal, gold_price: dict, risk_info: dict | None =
     tp    = sig.take_profit
     sl    = sig.stop_loss
 
-    if is_buy:
-        tp_pct = ((tp - entry) / entry) * 100
-        sl_pct = ((sl - entry) / entry) * 100
+    if is_fx:
+        tp_delta = ((tp - entry) if is_buy else (entry - tp)) / 0.0001
+        sl_delta = ((sl - entry) if is_buy else (entry - sl)) / 0.0001
+        tp_delta_str = f"{tp_delta:+.1f} pips"
+        sl_delta_str = f"{sl_delta:+.1f} pips"
     else:
-        tp_pct = ((entry - tp) / entry) * 100
-        sl_pct = ((entry - sl) / entry) * 100
+        tp_pct = (((tp - entry) / entry) * 100) if is_buy else (((entry - tp) / entry) * 100)
+        sl_pct = (((sl - entry) / entry) * 100) if is_buy else (((entry - sl) / entry) * 100)
+        tp_delta_str = f"{tp_pct:+.2f}%"
+        sl_delta_str = f"{sl_pct:+.2f}%"
 
     # R:R label
     rr = sig.rr_ratio
@@ -65,14 +79,18 @@ def format_signal(sig: TradingSignal, gold_price: dict, risk_info: dict | None =
         checks_text += f"  {icon} *{c.name}:* {c.detail}\n"
 
     # 24h price info
-    chg = gold_price["change_24h"]
+    chg = market_price.get("change_24h", 0.0)
     chg_e = "📈" if chg >= 0 else "📉"
-    src = gold_price.get("source", "XAU/USD")
+    src = market_price.get("source", sym)
 
     risk_lines = ""
     if risk_info:
         if risk_info.get("spread") is not None:
-            risk_lines += f"📏 اسپرد لحظه‌ای: `${risk_info['spread']:.2f}`\n"
+            unit = risk_info.get("spread_unit", "pips" if is_fx else "$")
+            if unit == "pips":
+                risk_lines += f"📏 اسپرد لحظه‌ای: `{risk_info['spread']:.1f} pips`\n"
+            else:
+                risk_lines += f"📏 اسپرد لحظه‌ای: `${risk_info['spread']:.2f}`\n"
         if risk_info.get("spread_warning"):
             risk_lines += f"{risk_info['spread_warning']}\n"
         if risk_info.get("news_warning"):
@@ -82,14 +100,14 @@ def format_signal(sig: TradingSignal, gold_price: dict, risk_info: dict | None =
     num_tag = f" #{sig_num}" if sig_num is not None else ""
 
     return (
-        f"{dir_emoji} *سیگنال طلا{num_tag} — {dir_text}*\n"
+        f"{dir_emoji} *سیگنال {asset_fa}{num_tag} — {dir_text}*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت لحظه‌ای: `${gold_price['price']:,.2f}`  {chg_e} `{chg:+.2f}%`\n"
+        f"💰 قیمت لحظه‌ای: `{_format_price(market_price['price'], decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n"
         f"📡 منبع دقیق: `{src}`\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎯 نقطه ورود:   `${entry:,.2f}`\n"
-        f"{'🟩' if is_buy else '🟥'} حد سود:       `${tp:,.2f}`  `({tp_pct:+.2f}%)`\n"
-        f"🛑 حد ضرر:      `${sl:,.2f}`  `({sl_pct:+.2f}%)`\n"
+        f"🎯 نقطه ورود:   `{_format_price(entry, decimals, is_fx)}`\n"
+        f"{'🟩' if is_buy else '🟥'} حد سود:       `{_format_price(tp, decimals, is_fx)}`  `({tp_delta_str})`\n"
+        f"🛑 حد ضرر:      `{_format_price(sl, decimals, is_fx)}`  `({sl_delta_str})`\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📐 ریسک به ریوارد:  `1 : {rr:.1f}`  {rr_label}\n"
         f"🎲 احتمال موفقیت:  `{prob:.0f}%`  {prob_label}\n"
@@ -106,73 +124,106 @@ def format_signal(sig: TradingSignal, gold_price: dict, risk_info: dict | None =
     )
 
 
-def format_manual_status(gold_price: dict, curr_1h, reason: str, htf_bias: str = "") -> str:
+def format_manual_status(
+    market_price: dict,
+    curr_1h,
+    reason: str,
+    htf_bias: str = "",
+    symbol: str = "XAU/USD",
+    decimals: int = 2,
+    engine_note: str = "در حال رصد ۴ موتور معاملاتی (5M/15M/30M/1H) — فعلاً ستاپ باکیفیت آماده نیست.",
+) -> str:
     """Format manual scan market report when no trade signal triggers."""
-    src = gold_price.get("source", "XAU/USD")
+    is_fx = symbol == "EUR/USD" or decimals >= 4
+    asset_fa = "یورو/دلار (EUR/USD)" if symbol == "EUR/USD" else "طلا"
+    src = market_price.get("source", symbol)
     bid_ask = ""
-    if "bid" in gold_price and "ask" in gold_price:
-        bid_ask = f" (Bid: `{gold_price['bid']:,.2f}` | Ask: `{gold_price['ask']:,.2f}`)"
+    if "bid" in market_price and "ask" in market_price:
+        b = _format_price(float(market_price["bid"]), decimals, is_fx)
+        a = _format_price(float(market_price["ask"]), decimals, is_fx)
+        bid_ask = f" (Bid: `{b}` | Ask: `{a}`)"
     bias_line = f"🧭 {htf_bias}\n" if htf_bias else ""
     return (
-        f"🔍 *گزارش اسکن دستی طلا*\n"
+        f"🔍 *گزارش اسکن دستی {asset_fa}*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت لحظه‌ای: `${gold_price['price']:,.2f}`{bid_ask}\n"
+        f"💰 قیمت لحظه‌ای: `{_format_price(float(market_price['price']), decimals, is_fx)}`{bid_ask}\n"
         f"📡 منبع: `{src}`\n"
         f"{bias_line}"
-        f"📊 وضعیت 1H: `{reason}`\n"
+        f"📊 وضعیت: `{reason}`\n"
         f"📈 شاخص روند (ADX): `{curr_1h['adx']:.1f}` | ⚡ RSI: `{curr_1h['rsi']:.1f}`\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"ℹ️ _در حال رصد ۴ موتور معاملاتی (5M/15M/30M/1H) — فعلاً ستاپ باکیفیت آماده نیست._\n"
+        f"ℹ️ _{engine_note}_\n"
         f"🕐 `{_now()}`"
     )
 
 
-def format_wakeup_message(gold: dict, curr_1h, htf_bias: str = "") -> str:
-    """Morning wakeup message at 10:00 AM Tehran."""
-    chg = gold["change_24h"]
+def format_wakeup_message(
+    market_price: dict,
+    curr_1h,
+    htf_bias: str = "",
+    symbol: str = "XAU/USD",
+    decimals: int = 2,
+) -> str:
+    """Morning wakeup message."""
+    is_fx = symbol == "EUR/USD" or decimals >= 4
+    asset_fa = "یورو/دلار (EUR/USD)" if symbol == "EUR/USD" else "طلا"
+    chg = market_price.get("change_24h", 0.0)
     chg_e = "📈" if chg >= 0 else "📉"
-    src = gold.get("source", "OANDA:XAUUSD")
+    src = market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD")
     bias_line = f"🧭 {htf_bias}\n" if htf_bias else ""
+    schedule_txt = (
+        "🤖 در سشن‌های لندن و نیویورک (۰۷:۰۰ تا ۱۶:۰۰ UTC) هر ۵ دقیقه بازار را با ۲ موتور تاییدشده 30M/5M اسکن می‌کنم."
+        if is_fx
+        else "🤖 تا ساعت ۰۰:۰۰ بامداد هر ۵ دقیقه بازار رو با موتورهای 5M/15M/30M/1H اسکن می‌کنم."
+    )
     return (
-        f"☀️ *سلام! بیدار شدم — شروع رصد امروز طلا*\n"
+        f"☀️ *سلام! بیدار شدم — شروع رصد امروز {asset_fa}*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 قیمت شروع روز: `${gold['price']:,.2f}`  {chg_e} `{chg:+.2f}%`\n"
+        f"💰 قیمت شروع روز: `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n"
         f"📡 منبع: `{src}`\n"
         f"{bias_line}"
         f"📈 ADX فعلی: `{curr_1h['adx']:.1f}` | ⚡ RSI: `{curr_1h['rsi']:.1f}`\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🤖 تا ساعت ۰۰:۰۰ بامداد هر ۵ دقیقه بازار رو با موتورهای 5M/15M/30M/1H اسکن می‌کنم.\n"
+        f"{schedule_txt}\n"
         f"🕐 `{_now()}`"
     )
 
 
-def format_sleep_message(gold: dict) -> str:
-    """Goodnight message at 00:00 AM Tehran."""
-    chg = gold["change_24h"]
+def format_sleep_message(market_price: dict, symbol: str = "XAU/USD", decimals: int = 2) -> str:
+    """Goodnight message at end of session."""
+    is_fx = symbol == "EUR/USD" or decimals >= 4
+    asset_fa = "یورو/دلار" if symbol == "EUR/USD" else "طلا"
+    chg = market_price.get("change_24h", 0.0)
     chg_e = "📈" if chg >= 0 else "📉"
-    src = gold.get("source", "OANDA:XAUUSD")
+    src = market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD")
     return (
-        f"😴 *ساعت ۱۲ شب شد — من می‌رم بخوابم!*\n"
+        f"😴 *پایان روز معاملاتی — رصد متوقف شد!*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 آخرین قیمت طلا: `${gold['price']:,.2f}`  {chg_e} `{chg:+.2f}%`\n"
+        f"💰 آخرین قیمت {asset_fa}: `{_format_price(float(market_price['price']), decimals, is_fx)}`  {chg_e} `{chg:+.2f}%`\n"
         f"📡 منبع: `{src}`\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🌙 رصد خودکار تا فردا ساعت ۱۰:۰۰ صبح متوقف می‌شه.\n"
+        f"🌙 رصد خودکار تا فردا صبح متوقف می‌شه.\n"
         f"☀️ فردا صبح دوباره بیدار می‌شم. شب بخیر!\n"
         f"🕐 `{_now()}`"
     )
 
 
-def format_daily_summary(gold: dict, news: list) -> str:
-    chg_e = "📈" if gold["change_24h"] >= 0 else "📉"
+def format_daily_summary(market_price: dict, news: list, symbol: str = "XAU/USD", decimals: int = 2) -> str:
+    is_fx = symbol == "EUR/USD" or decimals >= 4
+    asset_title = "EUR/USD" if is_fx else "Gold (XAU/USD)"
+    asset_fa = "یورو/دلار" if is_fx else "طلا"
+    asset_icon = "💶" if is_fx else "🥇"
+    chg = market_price.get("change_24h", 0.0)
+    chg_e = "📈" if chg >= 0 else "📉"
     news_lines = ""
     for i, n in enumerate(news[:5], 1):
         title = _clean_md_text(str(n.get("title", ""))[:65])
         if n.get("tehran_time"):
             imp = "🔴" if n.get("impact") == "High" else "🟡"
+            ccy = f"[{n['country']}] " if n.get("country") else ""
             dt_str = f"{n.get('tehran_date', '')} {n.get('tehran_time', '')}".strip()
             meta = f" | Fc:{n['forecast']}" if n.get("forecast") else ""
-            news_lines += f"  {i}. {imp} *{title}* (`{dt_str}`{meta})\n"
+            news_lines += f"  {i}. {imp} {ccy}*{title}* (`{dt_str}`{meta})\n"
         elif n.get("link"):
             news_lines += f"  {i}. [{title}]({n['link']})\n"
         else:
@@ -181,16 +232,16 @@ def format_daily_summary(gold: dict, news: list) -> str:
         news_lines = "  اخبار مهمی یافت نشد\n"
 
     return (
-        f"📊 *خلاصه روزانه — طلا*\n"
+        f"📊 *خلاصه روزانه — {asset_fa}*\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🥇 *Gold (XAU/USD)*\n"
-        f"💰 قیمت: `${gold['price']:,.2f}`\n"
-        f"{chg_e} تغییر: `{gold['change_24h']:+.2f}%`\n"
+        f"{asset_icon} *{asset_title}*\n"
+        f"💰 قیمت: `{_format_price(float(market_price['price']), decimals, is_fx)}`\n"
+        f"{chg_e} تغییر: `{chg:+.2f}%`\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📰 *اخبار و رویدادهای مهم دلار/طلا:*\n"
+        f"📰 *اخبار و رویدادهای مهم یورو/دلار:*\n"
         f"{news_lines}"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⏰ ربات ۱۰:۰۰ تا ۰۰:۰۰ فعال — هر ۵ دقیقه اسکن\n"
+        f"⏰ اسکن هر ۵ دقیقه در سشن‌های فعال\n"
         f"🕐 `{_now()}`"
     )
 
@@ -204,6 +255,9 @@ def format_lifecycle_event(ev: dict) -> str:
     strat = _clean_md_text(sig.get("strategy_name", ""))
     sig_num = sig.get("signal_num")
     num_label = f"سیگنال #{sig_num}" if sig_num is not None else "سیگنال"
+    sym = sig.get("symbol", "XAU/USD")
+    decimals = int(sig.get("decimals", 5 if sym == "EUR/USD" else 2))
+    is_fx = sym == "EUR/USD" or decimals >= 4
     ts_line = (
         f"📅 زمان سیگنال: `{sig['timestamp_tehran']}`\n"
         if sig_num is None and sig.get("timestamp_tehran")
@@ -214,13 +268,17 @@ def format_lifecycle_event(ev: dict) -> str:
     tp = float(sig.get("take_profit", 0.0))
     rr = float(sig.get("rr_ratio", 0.0))
 
+    e_str = _format_price(entry, decimals, is_fx)
+    sl_str = _format_price(sl, decimals, is_fx)
+    tp_str = _format_price(tp, decimals, is_fx)
+
     if ev_type == "TP_HIT":
         return (
             f"🎯 *تارگت {num_label} تاچ شد!* (`{dir_fa}`)\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{ts_line}"
             f"⚙️ استراتژی: `{strat}`\n"
-            f"🎯 ورود: `${entry:,.2f}` ➔ 🟩 تارگت: `${tp:,.2f}` (`1:{rr:.1f}`)\n"
+            f"🎯 ورود: `{e_str}` ➔ 🟩 تارگت: `{tp_str}` (`1:{rr:.1f}`)\n"
             f"🕐 `{_now()}`"
         )
     if ev_type == "SL_HIT":
@@ -229,7 +287,7 @@ def format_lifecycle_event(ev: dict) -> str:
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{ts_line}"
             f"⚙️ استراتژی: `{strat}`\n"
-            f"🎯 ورود: `${entry:,.2f}` ➔ 🛑 استاپ: `${sl:,.2f}`\n"
+            f"🎯 ورود: `{e_str}` ➔ 🛑 استاپ: `{sl_str}`\n"
             f"🕐 `{_now()}`"
         )
     return (
@@ -237,13 +295,31 @@ def format_lifecycle_event(ev: dict) -> str:
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"{ts_line}"
         f"⚙️ استراتژی: `{strat}`\n"
-        f"🎯 ورود: `${entry:,.2f}` | 🟩 تارگت: `${tp:,.2f}`\n"
+        f"🎯 ورود: `{e_str}` | 🟩 تارگت: `{tp_str}`\n"
         f"💡 قیمت به سود +1R رسید؛ می‌توانید استاپ را روی نقطه ورود بگذارید.\n"
         f"🕐 `{_now()}`"
     )
 
 
-def format_startup() -> str:
+def format_startup(symbol: str = "EUR/USD") -> str:
+    if symbol == "EUR/USD":
+        return (
+            "🚀 *ربات سیگنال یورو/دلار (EUR/USD) فعال شد!*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "✅ دیتای زنده Spot (OANDA:EURUSD): متصل\n"
+            "✅ فیلتر خبرهای مهم EUR/USD و اسپرد: فعال (مسدودکننده)\n\n"
+            "💶 *دارایی تحت نظر: EUR/USD* _(طلا فعلاً غیرفعال است)_\n\n"
+            "⏰ *ساعت فعالیت:* ۰۷:۰۰ تا ۱۶:۰۰ UTC (سشن لندن و نیویورک)\n"
+            "🔄 *اسکن:* هر ۵ دقیقه\n\n"
+            "🎯 *۲ موتور هم‌راستا با روند H1 و VWAP:*\n"
+            "  • شکست رنج آسیا (30M) — R:R 1:1.6\n"
+            "  • پولبک روند + VWAP/EMA20 (5M) — R:R 1:1.5\n\n"
+            "🔒 *مدیریت ریسک:*\n"
+            "  • کول‌داون ۳۰ دقیقه‌ای در هر جهت\n"
+            "  • بلک‌اوت ۳۰ دقیقه‌ای قبل و بعد از اخبار High\n"
+            "  • فیلتر حداکثر اسپرد 1.2 پیپ\n\n"
+            "⚠️ _سیگنال‌ها برای آموزش هستند_"
+        )
     return (
         "🚀 *ربات پیشرفته طلا (نسخه ۴ تایم‌فریم) فعال شد!*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"

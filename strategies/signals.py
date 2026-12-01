@@ -43,6 +43,8 @@ class TradingSignal:
     strategy_name:   str           = "همگرایی چندتایم‌فریم (1H)"
     candle_ts:       str           = ""
     signal_num:      Optional[int] = None
+    symbol:          str           = "XAU/USD"
+    decimals:        int           = 2
 
 
 # ─── individual checks (return Check objects) ─────────────────────────────────

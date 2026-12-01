@@ -1,4 +1,22 @@
-/* XAU/USD Minimal Pro Terminal */
+/* EUR/USD & XAU/USD Minimal Pro Terminal */
+
+function formatInstrumentPrice(val, decimals = 5, isFx = true) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return "--";
+  if (isFx) return num.toFixed(decimals);
+  return `$${num.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+}
+
+function getActiveInstrument() {
+  const sym = dashboardData?.market?.symbol || "EUR/USD";
+  const isFx = sym === "EUR/USD";
+  return {
+    symbol: sym,
+    tvSymbol: isFx ? "OANDA:EURUSD" : "OANDA:XAUUSD",
+    decimals: Number(dashboardData?.market?.decimals ?? (isFx ? 5 : 2)),
+    isFx,
+  };
+}
 
 const DEFAULT_AUTH_HASH = "9b3d275b0c617fae57e3e5bf9270181ac952904ac6575f3f79c9740a459b75f7";
 
@@ -243,9 +261,10 @@ function renderTradingView(tf = currentChartTf) {
     return;
   }
 
+  const inst = getActiveInstrument();
   new TradingView.widget({
     autosize: true,
-    symbol: "OANDA:XAUUSD",
+    symbol: inst.tvSymbol,
     interval: tf,
     timezone: "Asia/Tehran",
     theme: "dark",
@@ -287,12 +306,16 @@ async function fetchBotData() {
 }
 
 async function fetchLiveBrowserPrice() {
+  const inst = getActiveInstrument();
+  const url = inst.isFx
+    ? "https://scanner.tradingview.com/forex/scan"
+    : "https://scanner.tradingview.com/cfd/scan";
   try {
-    const res = await fetch("https://scanner.tradingview.com/cfd/scan", {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({
-        symbols: { tickers: ["OANDA:XAUUSD"] },
+        symbols: { tickers: [inst.tvSymbol] },
         columns: ["close", "change"],
       }),
     });
@@ -331,9 +354,10 @@ function renderLiveHeaderPrice() {
   const q = getEffectiveMarketPrice();
   if (!q) return;
 
+  const inst = getActiveInstrument();
   const chg = Number(q.change_24h || 0);
   const priceEl = document.getElementById("live-price");
-  priceEl.textContent = `$${q.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  priceEl.textContent = formatInstrumentPrice(q.price, inst.decimals, inst.isFx);
   priceEl.className = `mono ticker-val ${chg >= 0 ? "text-bull" : "text-bear"}`;
 
   const chgEl = document.getElementById("live-change");
@@ -356,26 +380,34 @@ function renderBotSnapshot() {
     bias === "BULLISH" ? "MACRO BULL" : bias === "BEARISH" ? "MACRO BEAR" : "MACRO NEUTRAL";
   biasEl.className = `mono bias-ind ${bias === "BULLISH" ? "text-bull" : bias === "BEARISH" ? "text-bear" : "muted"}`;
 
+  const inst = getActiveInstrument();
+  const fp = (v) => (v != null ? formatInstrumentPrice(v, inst.decimals, inst.isFx) : "--");
   const i4h = m.indicators_4h || {};
   const i1h = m.indicators_1h || {};
   const i30 = m.indicators_30m || {};
   const i15 = m.indicators_15m || {};
   const i5 = m.indicators_5m || {};
+  const spreadLabel =
+    m.spread != null
+      ? inst.isFx || m.spread_unit === "pips"
+        ? `${Number(m.spread).toFixed(1)} pips`
+        : `$${Number(m.spread).toFixed(2)}`
+      : "--";
   const rows = [
     ["RSI / ADX (4H)", i4h.rsi != null ? `${i4h.rsi} / ${i4h.adx ?? "-"}` : "--"],
-    ["EMA50 / 200 (4H)", i4h.ema_50 != null ? `$${i4h.ema_50} / $${i4h.ema_200 ?? "-"}` : "--"],
+    ["EMA50 / 200 (4H)", i4h.ema_50 != null ? `${fp(i4h.ema_50)} / ${fp(i4h.ema_200)}` : "--"],
     ["RSI 1H (14)", i1h.rsi ?? "--"],
     ["ADX 1H", i1h.adx ?? "--"],
-    ["EMA200 (1H)", i1h.ema_200 != null ? `$${i1h.ema_200}` : "--"],
-    ["BB 1H", i1h.bb_lower != null ? `${i1h.bb_lower} - ${i1h.bb_upper}` : "--"],
+    ["EMA200 (1H)", fp(i1h.ema_200)],
+    ["VWAP (15M / 5M)", i15.vwap != null ? `${fp(i15.vwap)} / ${fp(i5.vwap)}` : "--"],
     ["RSI 30M (14 / 7)", i30.rsi != null ? `${i30.rsi} / ${i30.rsi_7 ?? "-"}` : "--"],
     ["Stoch 30M (K/D)", i30.osc_k != null ? `${i30.osc_k} / ${i30.osc_d}` : "--"],
     ["RSI 15M (7)", i15.rsi_7 ?? "--"],
     ["Stoch 15M (K/D)", i15.osc_k != null ? `${i15.osc_k} / ${i15.osc_d}` : "--"],
-    ["EMA200 (15M)", i15.ema_200 != null ? `$${i15.ema_200}` : "--"],
+    ["EMA200 (15M)", fp(i15.ema_200)],
     ["ATR 1H / 15M", i1h.atr != null ? `${i1h.atr} / ${i15.atr ?? "-"}` : "--"],
     ["RSI 5M (7)", i5.rsi_7 ?? "--"],
-    ["Spread", m.spread != null ? `$${Number(m.spread).toFixed(2)}` : "--"],
+    ["Spread", spreadLabel],
   ];
 
   document.getElementById("indicators-grid").innerHTML = rows
@@ -455,6 +487,10 @@ function renderBotSignals(signals) {
       const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";
       const loggedTag = loggedIds.has(s.id) ? `<span class="tag tag-muted">ثبت‌شده</span>` : "";
 
+      const dec = Number(s.decimals ?? (s.symbol === "EUR/USD" ? 5 : 2));
+      const isFxSig = s.symbol === "EUR/USD" || dec >= 4;
+      const fmtLvl = (v) => formatInstrumentPrice(v, dec, isFxSig);
+
       return `
         <div class="sig-row">
           <div class="sig-top">
@@ -470,9 +506,9 @@ function renderBotSignals(signals) {
             </div>
           </div>
           <div class="sig-lvl mono">
-            <div><span class="muted">IN</span><span>$${escapeHtml(s.entry)}</span></div>
-            <div><span class="muted">SL</span><span class="text-bear">$${escapeHtml(s.stop_loss)}</span></div>
-            <div><span class="muted">TP</span><span class="text-bull">$${escapeHtml(s.take_profit)}</span></div>
+            <div><span class="muted">IN</span><span>${escapeHtml(fmtLvl(s.entry))}</span></div>
+            <div><span class="muted">SL</span><span class="text-bear">${escapeHtml(fmtLvl(s.stop_loss))}</span></div>
+            <div><span class="muted">TP</span><span class="text-bull">${escapeHtml(fmtLvl(s.take_profit))}</span></div>
             <div><span class="muted">R:R</span><span>1:${escapeHtml(s.rr_ratio)}</span></div>
           </div>
           <div class="sig-act-row">
@@ -937,20 +973,21 @@ function buildLiveAiContext() {
   const todayNews = (dashboardData?.news || []).filter((n) => n.is_today);
   const recentSignals = (dashboardData?.signals || []).slice(0, 5);
 
-  return `تو دستیار تریدر طلا (XAU/USD) هستی. به فارسی دقیق، کوتاه و بدون حاشیه جواب بده. فقط به اعداد واقعی زیر استناد کن:
+  const inst = getActiveInstrument();
+  return `تو دستیار تریدر فارکس (${inst.symbol}) هستی. به فارسی دقیق، کوتاه و بدون حاشیه جواب بده. فقط به اعداد واقعی زیر استناد کن:
 
 [بازار و قیمت]
-- قیمت XAU/USD: ${q ? `$${q.price} (${q.change_24h >= 0 ? "+" : ""}${q.change_24h}%, ${q.source})` : "نامشخص"}
+- قیمت ${inst.symbol}: ${q ? `${formatInstrumentPrice(q.price, inst.decimals, inst.isFx)} (${q.change_24h >= 0 ? "+" : ""}${q.change_24h}%, ${q.source})` : "نامشخص"}
 - آخرین آپدیت ربات: ${dashboardData?.updated_at_tehran || "--"} تهران
-- جهت کلان: ${m.htf_text || m.htf_bias || "--"} | وضعیت 1H: ${m.reason_1h || "--"}
-- اسپرد و هشدار خبر: ${m.spread != null ? `$${m.spread}` : "--"} | ${m.news_warning || m.spread_warning || "بدون هشدار"}
+- جهت کلان: ${m.htf_text || m.htf_bias || "--"} | وضعیت: ${m.reason_1h || "--"}
+- اسپرد و هشدار خبر: ${m.spread != null ? m.spread : "--"} | ${m.news_warning || m.spread_warning || "بدون هشدار"}
 - اندیکاتور 4H: ${JSON.stringify(m.indicators_4h || {})}
 - اندیکاتور 1H: ${JSON.stringify(m.indicators_1h || {})}
 - اندیکاتور 30M: ${JSON.stringify(m.indicators_30m || {})}
 - اندیکاتور 15M: ${JSON.stringify(m.indicators_15m || {})}
 - اندیکاتور 5M: ${JSON.stringify(m.indicators_5m || {})}
 
-[اخبار USD امروز]
+[اخبار EUR/USD امروز]
 ${todayNews.length ? todayNews.map((n) => `- ${n.tehran_time} | ${n.impact} | ${n.title} | پیش‌بینی:${n.forecast || "-"} قبلی:${n.previous || "-"} واقعی:${n.actual || "-"}`).join("\n") : "- خبر مهمی برای امروز ثبت نشده است."}
 
 [سیگنال‌های اخیر]
