@@ -6,7 +6,7 @@ altering strategy entry rules or suppressing demo signals unless explicitly enab
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional
 
 
 def assess_market_risk(
@@ -106,45 +106,3 @@ def assess_market_risk(
         "blocked": blocked,
         "block_reason": block_reason,
     }
-
-
-def check_daily_loss_guard(
-    signals: Optional[List[Dict[str, Any]]],
-    symbol: str = "EUR/USD",
-    max_daily_loss_r: float = 2.0,
-    max_daily_sl: int = 2,
-    now_utc: Optional[datetime] = None,
-) -> Tuple[bool, str]:
-    """
-    Daily circuit breaker: halt new entries for the rest of the UTC day if
-    realized daily PnL <= -max_daily_loss_r OR daily SL count >= max_daily_sl.
-    """
-    if not signals:
-        return False, ""
-    now = now_utc or datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
-    else:
-        now = now.astimezone(timezone.utc)
-    today_prefix = now.strftime("%Y-%m-%d")
-
-    daily_r = 0.0
-    sl_count = 0
-    for sig in signals:
-        if sig.get("symbol", "XAU/USD") != symbol:
-            continue
-        ts_str = str(sig.get("timestamp_utc") or "")
-        if not ts_str.startswith(today_prefix):
-            continue
-        out = sig.get("be_outcome") or sig.get("auto_outcome", "OPEN")
-        if out == "TP_HIT":
-            daily_r += float(sig.get("rr_ratio") or 1.5)
-        elif out == "SL_HIT":
-            daily_r -= 1.0
-            sl_count += 1
-
-    if sl_count >= max_daily_sl:
-        return True, f"🛑 سقف {max_daily_sl} استاپ روزانه پر شد (توقف تا فردا)"
-    if daily_r <= -abs(max_daily_loss_r):
-        return True, f"🛑 سقف ضرر روزانه ({daily_r:+.1f}R <= -{abs(max_daily_loss_r):.1f}R) پر شد"
-    return False, ""

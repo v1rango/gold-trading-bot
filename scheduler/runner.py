@@ -11,7 +11,7 @@ def setup_scheduler(scan_job, daily_job, sleep_job=None, weekly_job=None) -> Blo
     scan_job   → every 5 min between 10:00 and 23:55 (Tehran)
     daily_job  → every day at 10:00 AM (Tehran)
     sleep_job  → every day at 00:00 AM (Tehran)
-    weekly_job → every Friday at 22:30 (Tehran)
+    weekly_job → every Saturday at 00:00 AM (Tehran, end of Friday session)
     """
     scheduler = BlockingScheduler(timezone=TEHRAN_TZ)
 
@@ -46,11 +46,11 @@ def setup_scheduler(scan_job, daily_job, sleep_job=None, weekly_job=None) -> Blo
             max_instances=1,
         )
 
-    # Weekly performance report every Friday at 22:30 Tehran
+    # Weekly performance report every Friday midnight / Saturday 00:00 Tehran
     if weekly_job is not None:
         scheduler.add_job(
             weekly_job,
-            trigger=CronTrigger(day_of_week="fri", hour=22, minute=30, timezone=TEHRAN_TZ),
+            trigger=CronTrigger(day_of_week="sat", hour=0, minute=0, timezone=TEHRAN_TZ),
             id="weekly_report",
             name="Weekly Performance Report",
             misfire_grace_time=300,

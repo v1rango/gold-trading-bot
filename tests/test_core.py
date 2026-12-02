@@ -24,7 +24,7 @@ import data.news as news_data
 import scan_once
 from strategies.backtester import _closed_slice_with_forming_tail, format_backtest_report, run_backtest
 from strategies.multi_engine import can_send_signal, get_htf_bias, load_state, record_signal, save_state
-from strategies.risk_guard import assess_market_risk, check_daily_loss_guard
+from strategies.risk_guard import assess_market_risk
 import strategies.scan_runner as scan_runner
 from strategies.signals import Check, TradingSignal, generate_signal
 
@@ -1093,7 +1093,6 @@ def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
     monkeypatch.setattr(scan_runner, "get_eurusd_5m", lambda: df5)
     monkeypatch.setattr(scan_runner, "calculate_indicators", lambda d: d)
     monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
-    monkeypatch.setattr(scan_runner, "_load_history", lambda: {"signals": []})
     monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
     monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
     monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
@@ -1228,7 +1227,8 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     assert "0.01" in msg and "0.02" in msg and "0.03" in msg
     assert "+$4.50" in msg and "-$3.00" in msg
 
-    # Verify Friday 22:35 Tehran auto-mode sends sleep + weekly report once (deduped)
+    # Verify Friday 22:35 Tehran stays active (no early 10:30 PM sleep), and
+    # Friday midnight / Sat 00:05 Tehran auto-mode sends sleep + weekly report once (deduped)
     state_path = tmp_path / "state_eurusd.json"
     hist_path = tmp_path / "dash_hist.json"
     out_path = tmp_path / "dash_out.json"
@@ -1239,8 +1239,9 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
     monkeypatch.setattr(scan_once, "save_state", lambda st, path=None: save_state(st, str(state_path)))
     monkeypatch.setattr(scan_once, "get_eurusd_price", lambda: {"price": 1.09150, "change_24h": 0.1, "source": "TEST"})
-    monkeypatch.setattr(scan_once, "get_eurusd_5m", lambda limit=600: pd.DataFrame())
+    monkeypatch.setattr(scan_once, "get_eurusd_5m", lambda limit=1500: pd.DataFrame())
     monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: True)
+    monkeypatch.setattr(scan_once, "run_eurusd_scan", lambda *a, **kw: None)
     monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
     monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
 
@@ -1249,11 +1250,15 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     bot.get_main_keyboard.return_value = {}
     bot.send_message.side_effect = lambda text, **kw: sent.append(text) or True
 
-    fri_tehran = config.TIMEZONE.localize(datetime(2026, 12, 4, 22, 35))
-    scan_once._run_auto_mode(bot, now=fri_tehran)
+    fri_2235 = config.TIMEZONE.localize(datetime(2026, 12, 4, 22, 35))
+    scan_once._run_auto_mode(bot, now=fri_2235)
+    assert len(sent) == 0  # Still active until 00:00 AM!
+
+    sat_0005 = config.TIMEZONE.localize(datetime(2026, 12, 5, 0, 5))
+    scan_once._run_auto_mode(bot, now=sat_0005)
     assert len(sent) == 2  # sleep + weekly report
 
-    scan_once._run_auto_mode(bot, now=fri_tehran + timedelta(minutes=5))
+    scan_once._run_auto_mode(bot, now=sat_0005 + timedelta(minutes=5))
     assert len(sent) == 2  # no duplicates!
 
 
@@ -1398,7 +1403,6 @@ def test_manual_scan_same_bar_sends_preview_without_duplicating_number(tmp_path,
     monkeypatch.setattr(scan_runner, "get_eurusd_htf_bias", lambda d: ("BUY", "صعودی (BULLISH)"))
     monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
     monkeypatch.setattr(scan_runner, "scan_eurusd_engines", lambda *args, **kwargs: ([sig], "صعودی (BULLISH)", "ok"))
-    monkeypatch.setattr(scan_runner, "_load_history", lambda: {"signals": []})
     monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
     monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
     monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
@@ -1422,79 +1426,6 @@ def test_manual_scan_same_bar_sends_preview_without_duplicating_number(tmp_path,
     assert state["last_engine_bar"][sig.strategy_name] == candle_ts
     manual_msg = bot.send_message.call_args_list[-1][0][0]
     assert "پیش‌نمایش اسکن دستی" in manual_msg
-
-
-def test_daily_loss_guard_blocks_after_two_sl_or_two_r(tmp_path, monkeypatch):
-    now = datetime(2026, 12, 1, 14, 0, tzinfo=timezone.utc)
-    # 1 SL today (-1.0R) + 1 BE_HIT today (0R) + 2 SLs yesterday -> allowed
-    signals_ok = [
-        {"symbol": "EUR/USD", "timestamp_utc": "2026-11-30 10:00:00", "auto_outcome": "SL_HIT", "be_outcome": "SL_HIT", "rr_ratio": 1.5},
-        {"symbol": "EUR/USD", "timestamp_utc": "2026-11-30 11:00:00", "auto_outcome": "SL_HIT", "be_outcome": "SL_HIT", "rr_ratio": 1.5},
-        {"symbol": "EUR/USD", "timestamp_utc": "2026-12-01 08:00:00", "auto_outcome": "SL_HIT", "be_outcome": "SL_HIT", "rr_ratio": 1.5},
-        {"symbol": "EUR/USD", "timestamp_utc": "2026-12-01 09:30:00", "auto_outcome": "SL_HIT", "be_outcome": "BE_HIT", "rr_ratio": 1.5},
-    ]
-    blocked, reason = check_daily_loss_guard(signals_ok, symbol="EUR/USD", max_daily_loss_r=2.0, max_daily_sl=2, now_utc=now)
-    assert blocked is False
-    assert reason == ""
-
-    # 2 SLs today -> blocked even if a TP happened earlier (+1.5R - 2.0R = -0.5R, but sl_count == 2)
-    signals_two_sl = signals_ok + [
-        {"symbol": "EUR/USD", "timestamp_utc": "2026-12-01 07:00:00", "auto_outcome": "TP_HIT", "be_outcome": "TP_HIT", "rr_ratio": 1.5},
-        {"symbol": "EUR/USD", "timestamp_utc": "2026-12-01 11:00:00", "auto_outcome": "SL_HIT", "be_outcome": "SL_HIT", "rr_ratio": 1.5},
-    ]
-    blocked_sl, reason_sl = check_daily_loss_guard(signals_two_sl, symbol="EUR/USD", max_daily_loss_r=2.0, max_daily_sl=2, now_utc=now)
-    assert blocked_sl is True
-    assert "سقف 2 استاپ روزانه" in reason_sl
-
-    # End-to-end run_eurusd_scan suppresses auto emission when daily loss guard is active
-    hist_path = tmp_path / "dash_hist.json"
-    out_path = tmp_path / "dash_out.json"
-    state_path = tmp_path / "eurusd_state.json"
-    df1h = _make_ohlcv_df(rows=80, start_utc="2026-11-28 00:00:00", freq="1h", base_price=1.08500, step=0.0001)
-    df30 = _make_ohlcv_df(rows=60, start_utc="2026-11-30 00:00:00", freq="30min", base_price=1.09000, step=0.0001)
-    df15 = _make_ohlcv_df(rows=60, start_utc="2026-11-30 12:00:00", freq="15min", base_price=1.09100, step=0.0001)
-    df5 = _make_ohlcv_df(rows=60, start_utc="2026-12-01 06:00:00", freq="5min", base_price=1.09200, step=0.00005)
-    sig = TradingSignal(
-        direction="BUY",
-        entry=1.09240,
-        stop_loss=1.09140,
-        take_profit=1.09390,
-        rr_ratio=1.5,
-        win_probability=62.0,
-        checks=[Check("تست", True, "ok")],
-        timeframe="30M",
-        strategy_name="شکست رنج آسیا (30M)",
-        candle_ts=str(df30.index[-1]),
-        symbol="EUR/USD",
-        decimals=5,
-    )
-    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    today_sl_hist = [
-        {"symbol": "EUR/USD", "timestamp_utc": f"{today_prefix} 01:00:00", "auto_outcome": "SL_HIT", "be_outcome": "SL_HIT", "rr_ratio": 1.5},
-        {"symbol": "EUR/USD", "timestamp_utc": f"{today_prefix} 02:00:00", "auto_outcome": "SL_HIT", "be_outcome": "SL_HIT", "rr_ratio": 1.5},
-    ]
-    monkeypatch.setattr(scan_runner, "get_eurusd_price", lambda: {"price": 1.09240, "bid": 1.09238, "ask": 1.09242, "change_24h": 0.1, "source": "TEST"})
-    monkeypatch.setattr(scan_runner, "get_eurusd_1h", lambda: df1h)
-    monkeypatch.setattr(scan_runner, "get_eurusd_30m", lambda: df30)
-    monkeypatch.setattr(scan_runner, "get_eurusd_15m", lambda: df15)
-    monkeypatch.setattr(scan_runner, "get_eurusd_5m", lambda: df5)
-    monkeypatch.setattr(scan_runner, "calculate_indicators", lambda d: d)
-    monkeypatch.setattr(scan_runner, "get_eurusd_htf_bias", lambda d: ("BUY", "صعودی (BULLISH)"))
-    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
-    monkeypatch.setattr(scan_runner, "scan_eurusd_engines", lambda *args, **kwargs: ([sig], "صعودی (BULLISH)", "ok"))
-    monkeypatch.setattr(scan_runner, "_load_history", lambda: {"signals": today_sl_hist})
-    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
-    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
-    monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
-    monkeypatch.setattr(scan_runner, "save_state", lambda s, path=None: save_state(s, str(state_path)))
-
-    bot = MagicMock(spec=TelegramBot)
-    bot.get_main_keyboard.return_value = {}
-    bot.get_scan_inline_keyboard.return_value = {}
-    scan_runner.run_eurusd_scan(bot, is_manual=False, state=load_state(str(state_path)))
-    bot.send_message.assert_not_called()
-    exported = json.loads(out_path.read_text(encoding="utf-8"))
-    assert "سقف" in exported["market"]["reason_1h"]
 
 
 

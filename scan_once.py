@@ -151,24 +151,18 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     is_fx_only = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
     state = load_state(EURUSD_STATE_FILE) if is_fx_only else load_state()
 
-    # 1. End-of-day sleep check (+ Friday end-of-week performance report)
-    if is_fx_only:
-        # EUR/USD session wraps at 22:30 Tehran (19:00 UTC) Mon-Fri
-        if wd in (0, 1, 2, 3, 4) and now.hour == 22 and 30 <= now.minute <= 55:
-            _, should_deploy = send_sleep_if_needed(bot, state, now=now, state_path=EURUSD_STATE_FILE)
-            if wd == 4:
-                if send_weekly_report_if_needed(bot, state, now=now, state_path=EURUSD_STATE_FILE):
-                    should_deploy = True
-            return should_deploy
-    elif now.hour == 0 and now.minute <= 25 and wd in (1, 2, 3, 4, 5):
-        _, should_deploy = send_sleep_if_needed(bot, state, now=now)
+    state_path = EURUSD_STATE_FILE if is_fx_only else None
+
+    # 1. End-of-day sleep check (+ Friday end-of-week report at 00:00 Tehran = Sat 00:00-00:25)
+    if now.hour == 0 and now.minute <= 25 and wd in (1, 2, 3, 4, 5):
+        _, should_deploy = send_sleep_if_needed(bot, state, now=now, state_path=state_path)
         if wd == 5:
-            if send_weekly_report_if_needed(bot, state, now=now):
+            if send_weekly_report_if_needed(bot, state, now=now, state_path=state_path):
                 should_deploy = True
         return should_deploy
 
-    # 2. Skip weekends (Sat/Sun) and off-hours
-    if wd in (5, 6) or now.hour < START_HOUR or (is_fx_only and (now.hour > 22 or (now.hour == 22 and now.minute >= 30))):
+    # 2. Skip weekends (Sat/Sun) and off-hours (before 10:00 AM Tehran)
+    if wd in (5, 6) or now.hour < START_HOUR:
         logger.info(f"Auto-cron: Outside active market window ({now.strftime('%a %H:%M Tehran')}).")
         try:
             return refresh_dashboard_from_cache()
@@ -213,8 +207,9 @@ def main():
         logger.info("Generating and sending weekly performance report...")
         try:
             is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
-            state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
-            sent = send_weekly_report_if_needed(bot, state, force=True)
+            state_path = EURUSD_STATE_FILE if is_fx else None
+            state = load_state(state_path) if state_path else load_state()
+            sent = send_weekly_report_if_needed(bot, state, force=True, state_path=state_path)
             _set_github_output("should_deploy", "true" if sent else "false")
         except Exception as e:
             logger.error(f"Error sending weekly report: {redact_secrets(e, token)}", exc_info=True)
@@ -225,8 +220,9 @@ def main():
         logger.info("Sending goodnight message...")
         try:
             is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
-            state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
-            _, should_deploy = send_sleep_if_needed(bot, state)
+            state_path = EURUSD_STATE_FILE if is_fx else None
+            state = load_state(state_path) if state_path else load_state()
+            _, should_deploy = send_sleep_if_needed(bot, state, state_path=state_path)
             _set_github_output("should_deploy", "true" if should_deploy else "false")
         except Exception as e:
             logger.error(f"Error sending goodnight message: {redact_secrets(e, token)}", exc_info=True)

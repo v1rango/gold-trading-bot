@@ -166,7 +166,7 @@ def format_wakeup_message(
     src = _clean_md_text(market_price.get("source", "OANDA:EURUSD" if is_fx else "OANDA:XAUUSD"))
     bias_line = f"🧭 *جهت بازار:* {_clean_md_text(htf_bias)}\n" if htf_bias else ""
     schedule_txt = (
-        "🤖 تا پایان سشن نیویورک هر ۵ دقیقه بازار را با ۲ موتور تاییدشده (30M + 5M) رصد می‌کنم."
+        "🤖 تا ساعت ۰۰:۰۰ بامداد هر ۵ دقیقه بازار را با ۲ موتور تاییدشده (30M + 5M) رصد می‌کنم."
         if is_fx
         else "🤖 تا ساعت ۰۰:۰۰ بامداد هر ۵ دقیقه بازار رو با موتورهای 5M/15M/30M/1H اسکن می‌کنم."
     )

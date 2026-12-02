@@ -10,8 +10,6 @@ from config import (
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
-    EURUSD_MAX_DAILY_LOSS_R,
-    EURUSD_MAX_DAILY_SL,
     EURUSD_MAX_SPREAD_PIPS,
     EURUSD_NEWS_AFTER_MIN,
     EURUSD_NEWS_BEFORE_MIN,
@@ -40,12 +38,12 @@ from strategies.indicators import calculate_indicators
 from strategies.multi_engine import (
     scan_all_engines, load_state, save_state, can_send_signal, record_signal, get_htf_bias,
 )
-from strategies.risk_guard import assess_market_risk, check_daily_loss_guard
+from strategies.risk_guard import assess_market_risk
 from bot.telegram_bot import TelegramBot
 from bot.formatter import (
     format_signal, format_manual_status, format_wakeup_message, format_lifecycle_event,
 )
-from data.dashboard_export import _load_history, export_dashboard_snapshot, get_economic_calendar
+from data.dashboard_export import export_dashboard_snapshot, get_economic_calendar
 
 logger = logging.getLogger("scanner")
 _STATE_LOCK = threading.Lock()
@@ -218,19 +216,6 @@ def run_eurusd_scan(
         block_on_warning=True,
     )
 
-    daily_blocked, daily_reason = False, ""
-    try:
-        hist_signals = _load_history().get("signals", [])
-        daily_blocked, daily_reason = check_daily_loss_guard(
-            hist_signals,
-            symbol="EUR/USD",
-            max_daily_loss_r=EURUSD_MAX_DAILY_LOSS_R,
-            max_daily_sl=EURUSD_MAX_DAILY_SL,
-            now_utc=now_utc,
-        )
-    except Exception:
-        pass
-
     if not ENABLE_EURUSD_SIGNALS:
         candidates = []
         reason = "سیگنال‌دهی EUR/USD موقتاً غیرفعال است"
@@ -239,10 +224,6 @@ def run_eurusd_scan(
         candidates = []
         reason = f"ورود مسدود شد: {risk_info['block_reason']}"
         logger.info(f"EUR/USD scan blocked by risk guard: {risk_info['block_reason']}")
-    elif daily_blocked:
-        candidates = []
-        reason = daily_reason
-        logger.info(f"EUR/USD scan halted by daily loss guard: {daily_reason}")
     else:
         candidates, htf_text, reason = scan_eurusd_engines(
             df1h, df30m, df15m, df5m, live_price=price["price"], now_utc=now_utc,
