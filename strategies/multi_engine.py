@@ -20,28 +20,51 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 
 from config import DEDUP_MINUTES, STATE_FILE
+from data.mongo_store import is_mongo_enabled, mongo_load_state, mongo_save_state
 from strategies.signals import Check, TradingSignal, generate_signal
 
 logger = logging.getLogger(__name__)
 
 
-# ── State Persistence (prevents duplicate signals across 5-min cloud runs) ───
+# ── State Persistence (MongoDB when MONGODB_URI is set, local JSON fallback) ──
 
-def load_state(path: str = STATE_FILE) -> dict:
+def _apply_state_defaults(data: dict) -> dict:
+    data.setdefault("last_dir_utc", {})
+    data.setdefault("last_engine_bar", {})
+    data.setdefault("last_wakeup_date", "")
+    data.setdefault("last_sleep_date", "")
+    data.setdefault("last_signal_num", 0)
+    return data
+
+
+def _load_local_state(path: str) -> Optional[dict]:
     if os.path.exists(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                data.setdefault("last_dir_utc", {})
-                data.setdefault("last_engine_bar", {})
-                data.setdefault("last_wakeup_date", "")
-                data.setdefault("last_sleep_date", "")
-                data.setdefault("last_signal_num", 0)
-                return data
+                return _apply_state_defaults(data)
         except Exception as e:
             logger.warning(f"Could not read state file {path}: {e}")
-    return {"last_dir_utc": {}, "last_engine_bar": {}, "last_wakeup_date": "", "last_sleep_date": "", "last_signal_num": 0}
+    return None
+
+
+def load_state(path: str = STATE_FILE) -> dict:
+    if is_mongo_enabled():
+        state_key = Path(path).name
+        remote = mongo_load_state(state_key)
+        if remote is not None:
+            return _apply_state_defaults(remote)
+        local_seed = _load_local_state(path)
+        if local_seed is not None:
+            if mongo_save_state(state_key, local_seed):
+                logger.info(f"Migrated local state {path} to MongoDB ({state_key}).")
+            return local_seed
+
+    local_data = _load_local_state(path)
+    if local_data is not None:
+        return local_data
+    return _apply_state_defaults({})
 
 
 def save_state(state: dict, path: str = STATE_FILE) -> None:
@@ -59,6 +82,9 @@ def save_state(state: dict, path: str = STATE_FILE) -> None:
             raise
     except Exception as e:
         logger.warning(f"Could not save state file {path}: {e}")
+
+    if is_mongo_enabled():
+        mongo_save_state(Path(path).name, state)
 
 
 def can_send_signal(sig: TradingSignal, state: dict, now_utc: Optional[datetime] = None) -> Tuple[bool, str]:

@@ -44,6 +44,10 @@ def validate_telegram_config() -> tuple[str, list[str]]:
         )
     return TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS
 
+# ===== MongoDB Atlas (optional persistent cloud store via MONGODB_URI) =====
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "trading_bot").strip() or "trading_bot"
+
 # ===== Gold (disabled by default until strategy overhaul) =====
 GOLD_SYMBOL = "OANDA:XAUUSD"
 ENABLE_GOLD_SIGNALS = os.getenv("ENABLE_GOLD_SIGNALS", "false").strip().lower() in (

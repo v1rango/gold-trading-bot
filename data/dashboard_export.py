@@ -18,6 +18,7 @@ import pandas as pd
 import requests
 
 from config import TIMEZONE
+from data.mongo_store import is_mongo_enabled, mongo_load_history, mongo_save_history
 
 logger = logging.getLogger("dashboard_export")
 
@@ -36,7 +37,7 @@ def _safe_float(val: Any, digits: int = 2) -> Optional[float]:
         return None
 
 
-def _load_history() -> Dict[str, Any]:
+def _load_local_history() -> Optional[Dict[str, Any]]:
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
@@ -49,6 +50,23 @@ def _load_history() -> Dict[str, Any]:
                 return data
         except Exception as e:
             logger.warning(f"Failed to read {HISTORY_FILE}: {e}")
+    return None
+
+
+def _load_history() -> Dict[str, Any]:
+    if is_mongo_enabled():
+        remote = mongo_load_history()
+        if remote is not None:
+            return remote
+        local_seed = _load_local_history()
+        if local_seed is not None and (local_seed.get("signals") or local_seed.get("news") or local_seed.get("market")):
+            if mongo_save_history(local_seed):
+                logger.info(f"Migrated local {HISTORY_FILE} ({len(local_seed.get('signals', []))} signals) to MongoDB.")
+            return local_seed
+
+    local_data = _load_local_history()
+    if local_data is not None:
+        return local_data
     return {"signals": [], "news": [], "news_updated_utc": "", "market": {}}
 
 
@@ -70,6 +88,8 @@ def _save_history(history: Dict[str, Any]) -> None:
         _atomic_json_write(Path(HISTORY_FILE), history)
     except Exception as e:
         logger.warning(f"Failed to write {HISTORY_FILE}: {e}")
+    if is_mongo_enabled():
+        mongo_save_history(history)
 
 
 def _fetch_economic_news(existing_news: Optional[List[dict]] = None) -> List[dict]:

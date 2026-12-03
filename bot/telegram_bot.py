@@ -8,14 +8,16 @@ from config import ENABLE_EURUSD_SIGNALS, ENABLE_GOLD_SIGNALS
 logger = logging.getLogger(__name__)
 
 _TOKEN_URL_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
+_MONGO_URI_RE = re.compile(r"mongodb(?:\+srv)?://[^@\s]+@")
 
 
 def redact_secrets(text: Any, token: str = "") -> str:
-    """Mask Telegram bot tokens in log/error strings so secrets never reach logs."""
+    """Mask Telegram bot tokens and MongoDB credentials in log/error strings so secrets never reach logs."""
     s = str(text)
     if token:
         s = s.replace(token, "[REDACTED_TOKEN]")
-    return _TOKEN_URL_RE.sub("bot[REDACTED_TOKEN]", s)
+    s = _TOKEN_URL_RE.sub("bot[REDACTED_TOKEN]", s)
+    return _MONGO_URI_RE.sub("mongodb+srv://[REDACTED_CREDENTIALS]@", s)
 
 
 class TokenRedactingFilter(logging.Filter):

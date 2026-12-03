@@ -1615,6 +1615,80 @@ def test_pre_1r_pullback_does_not_falsely_trigger_be_on_replay():
     assert corrupted[0]["be_verified_v2"] is True
 
 
+def test_mongo_store_migration_override_and_secret_redaction(monkeypatch, tmp_path):
+    from data import mongo_store
+    from strategies import multi_engine
+
+    leaked = "pymongo error for mongodb+srv://aradvafaee2_db_user:SuperSecret123@trading-bot.penaq0w.mongodb.net/"
+    masked = redact_secrets(leaked, "")
+    assert "SuperSecret123" not in masked
+    assert "aradvafaee2_db_user" not in masked
+
+    state_file = tmp_path / "state_eurusd.json"
+    state_file.write_text(
+        json.dumps({"last_signal_num": 6, "last_sleep_date": "2026-12-02"}),
+        encoding="utf-8",
+    )
+    hist_file = tmp_path / "dashboard_history.json"
+    hist_file.write_text(
+        json.dumps({
+            "signals": [{"id": "sig_6", "signal_num": 6, "symbol": "EUR/USD", "timestamp_utc": "2026-12-03T08:55:00Z"}],
+            "news": [{"title": "NFP"}],
+            "market": {"price": 1.08351},
+        }),
+        encoding="utf-8",
+    )
+
+    fake_state_store = {}
+    fake_hist_store = {}
+
+    monkeypatch.setattr(multi_engine, "is_mongo_enabled", lambda: True)
+    monkeypatch.setattr(multi_engine, "mongo_load_state", lambda k: fake_state_store.get(k))
+    monkeypatch.setattr(
+        multi_engine,
+        "mongo_save_state",
+        lambda k, st: fake_state_store.__setitem__(k, dict(st)) or True,
+    )
+
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_file))
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: True)
+    monkeypatch.setattr(
+        dashboard_export,
+        "mongo_load_history",
+        lambda: dict(fake_hist_store["data"]) if "data" in fake_hist_store else None,
+    )
+    monkeypatch.setattr(
+        dashboard_export,
+        "mongo_save_history",
+        lambda h: fake_hist_store.__setitem__("data", dict(h)) or True,
+    )
+
+    # 1) First run auto-migrates local JSON cache -> MongoDB
+    loaded_st = multi_engine.load_state(str(state_file))
+    assert loaded_st["last_signal_num"] == 6
+    assert fake_state_store["state_eurusd.json"]["last_signal_num"] == 6
+
+    loaded_hist = dashboard_export._load_history()
+    assert len(loaded_hist["signals"]) == 1
+    assert loaded_hist["signals"][0]["signal_num"] == 6
+    assert fake_hist_store["data"]["signals"][0]["id"] == "sig_6"
+
+    # 2) MongoDB overrides stale local cache on subsequent runs
+    fake_state_store["state_eurusd.json"]["last_signal_num"] = 9
+    assert multi_engine.load_state(str(state_file))["last_signal_num"] == 9
+
+    fake_hist_store["data"]["signals"].append({"id": "sig_7", "signal_num": 7, "symbol": "EUR/USD"})
+    assert len(dashboard_export._load_history()["signals"]) == 2
+
+    # 3) Save updates MongoDB
+    multi_engine.save_state({**loaded_st, "last_signal_num": 10}, str(state_file))
+    assert fake_state_store["state_eurusd.json"]["last_signal_num"] == 10
+
+    # Ensure mongo_store module imports cleanly even when URI is empty
+    monkeypatch.delenv("MONGODB_URI", raising=False)
+    assert mongo_store.is_mongo_enabled() is False
+
+
 
 
 
