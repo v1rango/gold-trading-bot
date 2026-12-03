@@ -1543,6 +1543,78 @@ def test_new_minimal_message_templates_and_daily_sleep_report():
     assert "استاپ لاس را به نقطه ورود منتقل کنید (Break Even)." in be_msg
 
 
+def test_pre_1r_pullback_does_not_falsely_trigger_be_on_replay():
+    # Bar 1 dips against SELL (+2.5 pips above entry), Bar 2 hits +1R, Bar 3 hits TP directly
+    idx2 = pd.DatetimeIndex(["2026-12-02 14:45:00", "2026-12-02 15:30:00"])
+    df_1r = pd.DataFrame(
+        {
+            "open": [1.08580, 1.08540],
+            "high": [1.08604, 1.08541],
+            "low": [1.08560, 1.08493],
+            "close": [1.08570, 1.08500],
+        },
+        index=idx2,
+    )
+    sigs = [
+        {
+            "id": "sig_3_replay",
+            "symbol": "EUR/USD",
+            "decimals": 5,
+            "signal_num": 3,
+            "timestamp_utc": "2026-12-02T14:45:00Z",
+            "direction": "SELL",
+            "entry": 1.08579,
+            "stop_loss": 1.08656,
+            "take_profit": 1.08464,
+            "rr_ratio": 1.5,
+            "auto_outcome": "OPEN",
+        }
+    ]
+    evs1 = dashboard_export._evaluate_open_signals(sigs, df_1r, active_symbol="EUR/USD")
+    assert [e["type"] for e in evs1] == ["BREAKEVEN_1R"]
+    assert sigs[0]["alerted_1r"] is True
+    assert sigs[0]["be_outcome"] == "OPEN"
+
+    # Subsequent scan before TP must NOT falsely mark be_outcome=BE_HIT from Bar 1 pullback
+    idx3 = pd.DatetimeIndex(["2026-12-02 14:45:00", "2026-12-02 15:30:00", "2026-12-02 16:05:00"])
+    df_tp = pd.DataFrame(
+        {
+            "open": [1.08580, 1.08540, 1.08495],
+            "high": [1.08604, 1.08541, 1.08497],
+            "low": [1.08560, 1.08493, 1.08454],
+            "close": [1.08570, 1.08500, 1.08460],
+        },
+        index=idx3,
+    )
+    evs2 = dashboard_export._evaluate_open_signals(sigs, df_tp, active_symbol="EUR/USD")
+    assert [e["type"] for e in evs2] == ["TP_HIT"]
+    assert sigs[0]["auto_outcome"] == "TP_HIT"
+    assert sigs[0]["be_outcome"] == "TP_HIT"
+
+    # Already-corrupted closed signal self-heals when 5m window still covers entry, with 0 duplicate events
+    corrupted = [
+        {
+            "id": "sig_3_corrupted",
+            "symbol": "EUR/USD",
+            "decimals": 5,
+            "signal_num": 3,
+            "timestamp_utc": "2026-12-02T14:45:00Z",
+            "direction": "SELL",
+            "entry": 1.08579,
+            "stop_loss": 1.08656,
+            "take_profit": 1.08464,
+            "rr_ratio": 1.5,
+            "auto_outcome": "TP_HIT",
+            "be_outcome": "BE_HIT",
+            "alerted_1r": True,
+        }
+    ]
+    evs3 = dashboard_export._evaluate_open_signals(corrupted, df_tp, active_symbol="EUR/USD")
+    assert evs3 == []
+    assert corrupted[0]["be_outcome"] == "TP_HIT"
+    assert corrupted[0]["be_verified_v2"] is True
+
+
 
 
 

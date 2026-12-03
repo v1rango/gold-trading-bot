@@ -181,6 +181,75 @@ def _to_naive_utc(ts: Any) -> Optional[pd.Timestamp]:
         return None
 
 
+def _replay_signal_bars(
+    sub: pd.DataFrame,
+    entry: float,
+    sl: float,
+    tp: float,
+    direction: str,
+    risk_dist: float,
+    be_1r: float,
+    pip_size: float,
+    initial_hit_1r: bool,
+    initial_be_outcome: str,
+    initial_outcome: str,
+    max_fav_pips: float,
+    max_adv_pips: float,
+) -> tuple[str, str, bool, float, float]:
+    """Chronologically replay 5m bars from signal emission to compute outcome, be_outcome, hit_1r, MFE, MAE."""
+    outcome = initial_outcome
+    be_outcome = initial_be_outcome
+    hit_1r = initial_hit_1r
+
+    for _, bar in sub.iterrows():
+        hi = float(bar["high"])
+        lo = float(bar["low"])
+        if direction == "BUY":
+            if be_outcome == "OPEN" and hit_1r and lo <= entry:
+                be_outcome = "BE_HIT"
+            if lo <= sl:
+                max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
+                outcome = "SL_HIT"
+                if be_outcome == "OPEN":
+                    be_outcome = "SL_HIT"
+                break
+            fav_price = min(hi, tp) if hi >= tp else hi
+            if fav_price > entry:
+                max_fav_pips = max(max_fav_pips, (fav_price - entry) / pip_size)
+            if lo < entry:
+                max_adv_pips = max(max_adv_pips, (entry - lo) / pip_size)
+            if hi >= tp:
+                outcome = "TP_HIT"
+                if be_outcome == "OPEN":
+                    be_outcome = "TP_HIT"
+                break
+            if risk_dist > 0 and hi >= be_1r:
+                hit_1r = True
+        elif direction == "SELL":
+            if be_outcome == "OPEN" and hit_1r and hi >= entry:
+                be_outcome = "BE_HIT"
+            if hi >= sl:
+                max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
+                outcome = "SL_HIT"
+                if be_outcome == "OPEN":
+                    be_outcome = "SL_HIT"
+                break
+            fav_price = max(lo, tp) if lo <= tp else lo
+            if fav_price < entry:
+                max_fav_pips = max(max_fav_pips, (entry - fav_price) / pip_size)
+            if hi > entry:
+                max_adv_pips = max(max_adv_pips, (hi - entry) / pip_size)
+            if lo <= tp:
+                outcome = "TP_HIT"
+                if be_outcome == "OPEN":
+                    be_outcome = "TP_HIT"
+                break
+            if risk_dist > 0 and lo <= be_1r:
+                hit_1r = True
+
+    return outcome, be_outcome, hit_1r, max_fav_pips, max_adv_pips
+
+
 def _evaluate_open_signals(
     signals: List[dict],
     df5m: Optional[pd.DataFrame],
@@ -188,7 +257,7 @@ def _evaluate_open_signals(
 ) -> List[dict]:
     """
     Check 5m OHLC candles since each signal to detect TP_HIT, SL_HIT, or 1R breakeven.
-    Also records `be_outcome` (simulating SL moved to entry after +1R) for weekly reporting.
+    Also records `be_outcome` (simulating SL moved to entry after +1R) for reporting.
     Returns newly triggered lifecycle events for open signals only.
     """
     events: List[dict] = []
@@ -203,15 +272,44 @@ def _evaluate_open_signals(
     for sig in signals:
         if active_symbol is not None and sig.get("symbol", "XAU/USD") != active_symbol:
             continue
-        if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT"):
-            sig.setdefault("be_outcome", sig["auto_outcome"])
-            continue
         sig_utc = _to_naive_utc(sig.get("timestamp_utc"))
         if sig_utc is None:
+            if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT"):
+                sig.setdefault("be_outcome", sig["auto_outcome"])
             continue
 
         # Only examine 5m candles whose bar open time is at or after signal emission
         sub = df_eval[df_eval["_utc"] >= sig_utc]
+        covers_from_entry = (not sub.empty) and (sub.iloc[0]["_utc"] <= sig_utc + pd.Timedelta(minutes=10))
+
+        if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT"):
+            sig.setdefault("be_outcome", sig["auto_outcome"])
+            # One-time self-heal for signals falsely marked BE_HIT by the pre-fix replay bug
+            if (
+                sig.get("be_outcome") == "BE_HIT"
+                and not sig.get("be_verified_v2")
+                and covers_from_entry
+            ):
+                entry = float(sig.get("entry", 0.0))
+                tp = float(sig["take_profit"])
+                sl = float(sig["stop_loss"])
+                direction = sig.get("direction")
+                risk_dist = abs(entry - sl)
+                be_1r = (entry + risk_dist) if direction == "BUY" else (entry - risk_dist)
+                is_fx = sig.get("symbol", "XAU/USD") == "EUR/USD" or int(sig.get("decimals", 2)) >= 4
+                pip_size = 0.0001 if is_fx else 1.0
+                _, fixed_be, _, _, _ = _replay_signal_bars(
+                    sub, entry, sl, tp, direction, risk_dist, be_1r, pip_size,
+                    initial_hit_1r=False,
+                    initial_be_outcome="OPEN",
+                    initial_outcome="OPEN",
+                    max_fav_pips=float(sig.get("max_profit_pips") or 0.0),
+                    max_adv_pips=float(sig.get("max_dd_pips") or 0.0),
+                )
+                sig["be_outcome"] = fixed_be
+                sig["be_verified_v2"] = True
+            continue
+
         if sub.empty:
             continue
 
@@ -229,54 +327,18 @@ def _evaluate_open_signals(
 
         prev_auto = sig.get("auto_outcome", "OPEN")
         prev_be = sig.get("be_outcome", "OPEN")
-        outcome = prev_auto
-        be_outcome = prev_be
-        hit_1r = bool(sig.get("alerted_1r", False)) or prev_be == "BE_HIT"
-        for _, bar in sub.iterrows():
-            hi = float(bar["high"])
-            lo = float(bar["low"])
-            if direction == "BUY":
-                if be_outcome == "OPEN" and hit_1r and lo <= entry:
-                    be_outcome = "BE_HIT"
-                if lo <= sl:
-                    max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
-                    outcome = "SL_HIT"
-                    if be_outcome == "OPEN":
-                        be_outcome = "SL_HIT"
-                    break
-                fav_price = min(hi, tp) if hi >= tp else hi
-                if fav_price > entry:
-                    max_fav_pips = max(max_fav_pips, (fav_price - entry) / pip_size)
-                if lo < entry:
-                    max_adv_pips = max(max_adv_pips, (entry - lo) / pip_size)
-                if hi >= tp:
-                    outcome = "TP_HIT"
-                    if be_outcome == "OPEN":
-                        be_outcome = "TP_HIT"
-                    break
-                if risk_dist > 0 and hi >= be_1r:
-                    hit_1r = True
-            elif direction == "SELL":
-                if be_outcome == "OPEN" and hit_1r and hi >= entry:
-                    be_outcome = "BE_HIT"
-                if hi >= sl:
-                    max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
-                    outcome = "SL_HIT"
-                    if be_outcome == "OPEN":
-                        be_outcome = "SL_HIT"
-                    break
-                fav_price = max(lo, tp) if lo <= tp else lo
-                if fav_price < entry:
-                    max_fav_pips = max(max_fav_pips, (entry - fav_price) / pip_size)
-                if hi > entry:
-                    max_adv_pips = max(max_adv_pips, (hi - entry) / pip_size)
-                if lo <= tp:
-                    outcome = "TP_HIT"
-                    if be_outcome == "OPEN":
-                        be_outcome = "TP_HIT"
-                    break
-                if risk_dist > 0 and lo <= be_1r:
-                    hit_1r = True
+        # When replaying from signal emission, start hit_1r=False so pre-1R pullbacks never trigger BE_HIT.
+        init_hit_1r = False if covers_from_entry else (bool(sig.get("alerted_1r", False)) or prev_be == "BE_HIT")
+        init_be = "OPEN" if covers_from_entry else prev_be
+
+        outcome, be_outcome, hit_1r, max_fav_pips, max_adv_pips = _replay_signal_bars(
+            sub, entry, sl, tp, direction, risk_dist, be_1r, pip_size,
+            initial_hit_1r=init_hit_1r,
+            initial_be_outcome=init_be,
+            initial_outcome=prev_auto,
+            max_fav_pips=max_fav_pips,
+            max_adv_pips=max_adv_pips,
+        )
 
         risk_pips = risk_dist / pip_size if risk_dist > 0 else 0.0
         sig["max_profit_pips"] = round(max_fav_pips, 1)
@@ -285,6 +347,7 @@ def _evaluate_open_signals(
         sig["max_dd_r"] = round(max_adv_pips / risk_pips, 2) if risk_pips > 0 else 0.0
         sig["auto_outcome"] = outcome
         sig["be_outcome"] = be_outcome
+        sig["be_verified_v2"] = True
         if outcome in ("TP_HIT", "SL_HIT"):
             events.append({"type": outcome, "signal": dict(sig)})
         elif hit_1r and not sig.get("alerted_1r"):
