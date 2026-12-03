@@ -3,11 +3,10 @@ name: Gold Market Scanner
 on:
   schedule:
     # Active window: 10:00 AM - 00:00 AM Tehran (UTC+3:30 = 06:30 - 20:30 UTC), Mon-Fri
-    - cron: '30 6 * * 1-5'               # 10:00 AM Tehran -> Wakeup + scan
-    - cron: '35,40,45,50,55 6 * * 1-5'   # 10:05 - 10:25 AM Tehran -> Scan
+    - cron: '30,35,40,45,50,55 6 * * 1-5' # 10:00 - 10:25 AM Tehran -> Scan
     - cron: '*/5 7-19 * * 1-5'           # 10:30 AM - 23:25 PM Tehran -> Scan every 5 min
     - cron: '0,5,10,15,20,25 20 * * 1-5' # 23:30 - 23:55 PM Tehran -> Scan
-    - cron: '30 20 * * 1-5'              # 00:00 AM Tehran -> Goodnight / Sleep
+    - cron: '30 20 * * 1-5'              # 00:00 AM Tehran -> End-of-day report
     - cron: '32 20 * * 5'                # Friday midnight (00:02 AM Tehran Sat) -> Weekly Performance Report
 
   # Triggered by cron-job.org every 5 minutes (auto_cron) OR manually via GitHub UI!
@@ -20,7 +19,6 @@ on:
         options:
           - manual_scan
           - auto_cron
-          - wakeup
           - sleep
           - weekly_report
 
@@ -72,8 +70,6 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.mode }}" = "auto_cron" ]; then
               python scan_once.py --auto
-            elif [ "${{ inputs.mode }}" = "wakeup" ]; then
-              python scan_once.py --wakeup
             elif [ "${{ inputs.mode }}" = "sleep" ]; then
               python scan_once.py --sleep
             elif [ "${{ inputs.mode }}" = "weekly_report" ]; then
@@ -81,8 +77,6 @@ jobs:
             else
               python scan_once.py --manual
             fi
-          elif [ "${{ github.event.schedule }}" = "30 6 * * 1-5" ]; then
-            python scan_once.py --wakeup
           elif [ "${{ github.event.schedule }}" = "32 20 * * 5" ]; then
             python scan_once.py --weekly-report
           elif [ "${{ github.event.schedule }}" = "30 20 * * 1-5" ]; then

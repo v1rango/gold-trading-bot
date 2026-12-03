@@ -12,12 +12,45 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from config import TIMEZONE
+from config import START_HOUR, TIMEZONE
 from data.dashboard_export import _evaluate_open_signals, _load_history, _save_history
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LOTS: Tuple[float, ...] = (0.01, 0.02, 0.03)
+
+
+def get_trading_session_dt(now: Optional[datetime] = None) -> datetime:
+    """
+    Anchor a Tehran timestamp to its trading session date (10:00 -> 00:00 next day).
+    Any time between 00:00 and 09:59 Tehran belongs to the previous calendar day's session.
+    """
+    ref = now or datetime.now(TIMEZONE)
+    if ref.tzinfo is None:
+        ref = TIMEZONE.localize(ref)
+    else:
+        ref = ref.astimezone(TIMEZONE)
+    return ref - timedelta(hours=START_HOUR)
+
+
+def get_session_window_utc(now: Optional[datetime] = None) -> Tuple[datetime, datetime, str, str]:
+    """Return (session_start_utc, now_utc, session_date_key, session_date_label) for a Tehran trading day."""
+    ref = now or datetime.now(TIMEZONE)
+    if ref.tzinfo is None:
+        ref = TIMEZONE.localize(ref)
+    else:
+        ref = ref.astimezone(TIMEZONE)
+
+    session_dt = get_trading_session_dt(ref)
+    session_start_tehran = TIMEZONE.localize(
+        datetime(session_dt.year, session_dt.month, session_dt.day, 0, 0, 0)
+    )
+    return (
+        session_start_tehran.astimezone(timezone.utc),
+        ref.astimezone(timezone.utc),
+        session_dt.strftime("%Y-%m-%d"),
+        session_dt.strftime("%d %b %Y"),
+    )
 
 
 def get_week_window_utc(now_utc: Optional[datetime] = None) -> Tuple[datetime, datetime, str]:
@@ -44,32 +77,32 @@ def _parse_utc(ts_str: Any) -> Optional[datetime]:
         return None
 
 
-def compute_weekly_stats(
+def _compute_period_stats(
     signals: List[dict],
+    start_utc: datetime,
+    end_utc: datetime,
     symbol: str = "EUR/USD",
     lots: Tuple[float, ...] = DEFAULT_LOTS,
-    now_utc: Optional[datetime] = None,
     use_be_outcome: bool = True,
 ) -> Dict[str, Any]:
     """
-    Compute weekly TP/SL/BE/Open counts and dollar PnL per lot size.
+    Compute TP/SL/BE/Open counts and dollar PnL per lot size for signals within [start_utc, end_utc].
     On EUR/USD: 1.00 lot = $10/pip -> 0.01 lot = $0.10/pip.
     On XAU/USD: 1.00 lot = $100 per $1 move -> 0.01 lot = $1.00 per $1 move.
     """
-    week_start, now, week_key = get_week_window_utc(now_utc)
     is_fx = symbol == "EUR/USD"
     pip_size = 0.0001 if is_fx else 1.0
     usd_per_pip_per_lot = 10.0 if is_fx else 100.0
 
-    weekly_sigs: List[dict] = []
+    period_sigs: List[dict] = []
     for s in signals:
         if s.get("symbol", "XAU/USD") != symbol:
             continue
         sig_dt = _parse_utc(s.get("timestamp_utc"))
         if sig_dt is None:
             continue
-        if week_start <= sig_dt <= now:
-            weekly_sigs.append(s)
+        if start_utc <= sig_dt <= end_utc:
+            period_sigs.append(s)
 
     tp_count = 0
     sl_count = 0
@@ -84,7 +117,7 @@ def compute_weekly_stats(
     sl_mfe_list: List[float] = []
     trade_lines: List[Dict[str, Any]] = []
 
-    for s in weekly_sigs:
+    for s in period_sigs:
         entry = float(s.get("entry", 0.0))
         sl = float(s.get("stop_loss", 0.0))
         tp = float(s.get("take_profit", 0.0))
@@ -144,22 +177,17 @@ def compute_weekly_stats(
             "net_usd": net_usd,
         })
 
-    start_tehran = week_start.astimezone(TIMEZONE).strftime("%Y/%m/%d")
-    end_tehran = now.astimezone(TIMEZONE).strftime("%Y/%m/%d")
-
     avg_sl_mfe_pips = round(sum(sl_mfe_list) / len(sl_mfe_list), 1) if sl_mfe_list else None
     max_sl_mfe_pips = round(max(sl_mfe_list), 1) if sl_mfe_list else None
 
     return {
         "symbol": symbol,
-        "week_key": week_key,
-        "start_tehran": start_tehran,
-        "end_tehran": end_tehran,
-        "total": len(weekly_sigs),
+        "total": len(period_sigs),
         "tp_count": tp_count,
         "sl_count": sl_count,
         "be_count": be_count,
         "open_count": open_count,
+        "unknown_count": be_count + open_count,
         "raw_tp_count": raw_tp_count,
         "raw_sl_count": raw_sl_count,
         "win_rate": round(win_rate, 1),
@@ -174,18 +202,81 @@ def compute_weekly_stats(
     }
 
 
-def generate_live_weekly_stats(
+def compute_daily_stats(
+    signals: List[dict],
     symbol: str = "EUR/USD",
-    df5m: Optional[pd.DataFrame] = None,
-    now_utc: Optional[datetime] = None,
+    lots: Tuple[float, ...] = DEFAULT_LOTS,
+    now: Optional[datetime] = None,
+    use_be_outcome: bool = True,
 ) -> Dict[str, Any]:
-    """Load persisted signal history, refresh open outcomes if df5m is supplied, and return weekly stats."""
+    """Compute daily TP/SL/unknown counts and lot-size USD PnL for the active/just-ended Tehran session."""
+    start_utc, end_utc, session_key, session_label = get_session_window_utc(now)
+    stats = _compute_period_stats(
+        signals,
+        start_utc=start_utc,
+        end_utc=end_utc,
+        symbol=symbol,
+        lots=lots,
+        use_be_outcome=use_be_outcome,
+    )
+    stats["session_date"] = session_key
+    stats["date_label"] = session_label
+    return stats
+
+
+def compute_weekly_stats(
+    signals: List[dict],
+    symbol: str = "EUR/USD",
+    lots: Tuple[float, ...] = DEFAULT_LOTS,
+    now_utc: Optional[datetime] = None,
+    use_be_outcome: bool = True,
+) -> Dict[str, Any]:
+    """Compute weekly TP/SL/BE/Open counts and dollar PnL per lot size."""
+    week_start, now, week_key = get_week_window_utc(now_utc)
+    stats = _compute_period_stats(
+        signals,
+        start_utc=week_start,
+        end_utc=now,
+        symbol=symbol,
+        lots=lots,
+        use_be_outcome=use_be_outcome,
+    )
+    start_tehran_dt = week_start.astimezone(TIMEZONE)
+    end_tehran_dt = now.astimezone(TIMEZONE)
+    stats["week_key"] = week_key
+    stats["start_tehran"] = start_tehran_dt.strftime("%Y/%m/%d")
+    stats["end_tehran"] = end_tehran_dt.strftime("%Y/%m/%d")
+    stats["date_range_label"] = f"{start_tehran_dt.strftime('%d %b')} - {end_tehran_dt.strftime('%d %b %Y')}"
+    return stats
+
+
+def _refresh_history_signals(symbol: str, df5m: Optional[pd.DataFrame]) -> List[dict]:
     history = _load_history()
     signals = history.get("signals", [])
     if df5m is not None and not df5m.empty and signals:
         _evaluate_open_signals(signals, df5m, active_symbol=symbol)
         history["signals"] = signals
         _save_history(history)
+    return signals
+
+
+def generate_live_daily_stats(
+    symbol: str = "EUR/USD",
+    df5m: Optional[pd.DataFrame] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Load persisted signal history, refresh open outcomes if df5m is supplied, and return daily stats."""
+    signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
+    return compute_daily_stats(signals, symbol=symbol, now=now)
+
+
+def generate_live_weekly_stats(
+    symbol: str = "EUR/USD",
+    df5m: Optional[pd.DataFrame] = None,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Load persisted signal history, refresh open outcomes if df5m is supplied, and return weekly stats."""
+    signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
     return compute_weekly_stats(signals, symbol=symbol, now_utc=now_utc)
 
 

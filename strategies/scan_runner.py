@@ -41,7 +41,7 @@ from strategies.multi_engine import (
 from strategies.risk_guard import assess_market_risk
 from bot.telegram_bot import TelegramBot
 from bot.formatter import (
-    format_signal, format_manual_status, format_wakeup_message, format_lifecycle_event,
+    format_signal, format_manual_status, format_lifecycle_event,
 )
 from data.dashboard_export import export_dashboard_snapshot, get_economic_calendar
 
@@ -87,16 +87,6 @@ def run_gold_scan(
         if state is None:
             state = load_state()
 
-        if send_wakeup_msg:
-            if bot.send_message(
-                format_wakeup_message(price, df1h.iloc[-1], htf_bias=htf_text),
-                reply_markup=bot.get_main_keyboard(),
-                chat_id=target_chat_id,
-            ):
-                ref_now = now or datetime.now(TIMEZONE)
-                state["last_wakeup_date"] = ref_now.strftime("%Y-%m-%d")
-                logger.info("Wakeup message sent.")
-
         sent_any = False
         emitted_signals = []
 
@@ -112,7 +102,7 @@ def run_gold_scan(
 
             if not allowed:
                 if is_manual:
-                    preview_msg = "📋 *پیش‌نمایش اسکن دستی (قبلاً ثبت شده):*\n\n" + format_signal(sig, price, risk_info=risk_info)
+                    preview_msg = "📋 پیش‌نمایش اسکن دستی (قبلاً ثبت شده)\n━━━━━━━━━━━━━━\n" + format_signal(sig, price, risk_info=risk_info)
                     bot.send_message(preview_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
                     sent_any = True
                     break
@@ -233,22 +223,6 @@ def run_eurusd_scan(
         if state is None:
             state = load_state(EURUSD_STATE_FILE)
 
-        if send_wakeup_msg:
-            if bot.send_message(
-                format_wakeup_message(
-                    price,
-                    df1h.iloc[-1],
-                    htf_bias=htf_text,
-                    symbol="EUR/USD",
-                    decimals=EURUSD_DECIMALS,
-                ),
-                reply_markup=bot.get_main_keyboard(),
-                chat_id=target_chat_id,
-            ):
-                ref_now = now or datetime.now(TIMEZONE)
-                state["last_wakeup_date"] = ref_now.strftime("%Y-%m-%d")
-                logger.info("EUR/USD wakeup message sent.")
-
         sent_any = False
         emitted_signals = []
 
@@ -266,7 +240,7 @@ def run_eurusd_scan(
 
             if not allowed:
                 if is_manual:
-                    preview_msg = "📋 *پیش‌نمایش اسکن دستی (قبلاً ثبت شده):*\n\n" + format_signal(sig, price, risk_info=risk_info)
+                    preview_msg = "📋 پیش‌نمایش اسکن دستی (قبلاً ثبت شده)\n━━━━━━━━━━━━━━\n" + format_signal(sig, price, risk_info=risk_info)
                     bot.send_message(preview_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
                     sent_any = True
                     break

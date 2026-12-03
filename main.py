@@ -21,22 +21,25 @@ from config import (
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
+    EURUSD_STATE_FILE,
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_CHAT_IDS,
     validate_telegram_config,
 )
-from data.eurusd import get_eurusd_1h, get_eurusd_5m, get_eurusd_price
-from data.gold import get_gold_1h, get_gold_4h, get_gold_5m, get_gold_price
+from data.eurusd import get_eurusd_5m, get_eurusd_price
+from data.gold import get_gold_5m, get_gold_price
 from data.news import fetch_news
-from strategies.eurusd_engine import get_eurusd_htf_bias
-from strategies.indicators import calculate_indicators
-from strategies.multi_engine import get_htf_bias
+from strategies.multi_engine import load_state, save_state
 from strategies.scan_runner import run_eurusd_scan, run_gold_scan
-from strategies.weekly_report import generate_live_weekly_stats
+from strategies.weekly_report import (
+    generate_live_daily_stats,
+    generate_live_weekly_stats,
+    get_session_window_utc,
+)
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
 from bot.formatter import (
     format_daily_summary, format_startup,
-    format_wakeup_message, format_sleep_message, format_weekly_report,
+    format_sleep_message, format_weekly_report,
 )
 from bot.listener import start_listener
 from scheduler.runner import setup_scheduler
@@ -80,35 +83,40 @@ def daily_summary(target_chat_id: str | None = None) -> None:
         logger.error(f"Daily summary error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
 
 
-def send_wakeup() -> None:
-    try:
-        assert bot is not None
-        is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
-        if is_fx:
-            df1h = calculate_indicators(get_eurusd_1h())
-            price = get_eurusd_price()
-            _, htf_bias = get_eurusd_htf_bias(df1h)
-            msg = format_wakeup_message(price, df1h.iloc[-1], htf_bias=htf_bias, symbol="EUR/USD", decimals=EURUSD_DECIMALS)
-        else:
-            df4h = calculate_indicators(get_gold_4h())
-            df1h = calculate_indicators(get_gold_1h())
-            price = get_gold_price()
-            _, htf_bias = get_htf_bias(df4h, df1h)
-            msg = format_wakeup_message(price, df1h.iloc[-1], htf_bias=htf_bias)
-        bot.send_message(msg, reply_markup=bot.get_main_keyboard())
-        logger.info("Wakeup message sent.")
-    except Exception as exc:
-        logger.error(f"Wakeup error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
-
-
 def send_sleep() -> None:
     try:
         assert bot is not None
         is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+        sym = "EUR/USD" if is_fx else "XAU/USD"
+        state_path = EURUSD_STATE_FILE if is_fx else None
+        state = load_state(state_path) if state_path else load_state()
+        _, _, session_key, session_label = get_session_window_utc()
+        if state.get("last_sleep_date") == session_key:
+            logger.info("Sleep message already sent for this trading session; skipping.")
+            return
+
         price = get_eurusd_price() if is_fx else get_gold_price()
-        msg = format_sleep_message(price, symbol="EUR/USD" if is_fx else "XAU/USD", decimals=EURUSD_DECIMALS if is_fx else 2)
-        bot.send_message(msg, reply_markup=bot.get_main_keyboard())
-        logger.info("Sleep message sent.")
+        df5m = None
+        try:
+            df5m = get_eurusd_5m(1500) if is_fx else get_gold_5m(1500)
+        except Exception as e:
+            logger.warning(f"Could not fetch 5m bars for daily report refresh: {e}")
+
+        stats = generate_live_daily_stats(symbol=sym, df5m=df5m)
+        msg = format_sleep_message(
+            price,
+            symbol=sym,
+            decimals=EURUSD_DECIMALS if is_fx else 2,
+            stats=stats,
+            session_date_label=session_label,
+        )
+        if bot.send_message(msg, reply_markup=bot.get_main_keyboard()):
+            state["last_sleep_date"] = session_key
+            if state_path:
+                save_state(state, state_path)
+            else:
+                save_state(state)
+            logger.info("Sleep message sent.")
     except Exception as exc:
         logger.error(f"Sleep notice error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)
 
@@ -152,7 +160,7 @@ def main() -> None:
     listener_thread.start()
     logger.info("Telegram interactive listener thread started.")
 
-    scheduler = setup_scheduler(lambda: scan_market(is_manual=False), send_wakeup, send_sleep, send_weekly_report)
+    scheduler = setup_scheduler(lambda: scan_market(is_manual=False), None, send_sleep, send_weekly_report)
     logger.info("Scheduler running (every 5 min, 10:00-00:00 Tehran). Ctrl+C to stop.")
     try:
         scheduler.start()

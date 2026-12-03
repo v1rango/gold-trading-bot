@@ -406,8 +406,10 @@ def test_dashboard_export_30m_and_refresh_updates_timestamps(monkeypatch, tmp_pa
 # ── 6. scan_once.py state dedup & config security ────────────────────────────
 
 
-def test_scan_once_wakeup_and_sleep_dedup(monkeypatch, tmp_path):
+def test_scan_once_wakeup_disabled_and_sleep_dedup(monkeypatch, tmp_path):
     state_path = tmp_path / "state.json"
+    hist_path = tmp_path / "dash_hist.json"
+    hist_path.write_text(json.dumps({"signals": [], "news": []}), encoding="utf-8")
 
     def _load(path=None):
         return load_state(str(state_path))
@@ -422,26 +424,30 @@ def test_scan_once_wakeup_and_sleep_dedup(monkeypatch, tmp_path):
     monkeypatch.setattr(scan_runner, "load_state", _load)
     monkeypatch.setattr(scan_runner, "save_state", _save)
     monkeypatch.setattr(scan_once, "get_gold_price", lambda: {"price": 3500.0, "change_24h": 0.1, "source": "TEST"})
+    monkeypatch.setattr(scan_once, "get_gold_5m", lambda limit=1500: pd.DataFrame())
     monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: bool(price))
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
 
     bot = MagicMock(spec=TelegramBot)
     bot.send_message.return_value = True
     bot.get_main_keyboard.return_value = {}
 
-    # 1) Sleep dedup: first call sends, second call on same Tehran day skips
-    thursday_midnight = config.TIMEZONE.localize(datetime(2026, 11, 26, 0, 10))
+    # 1) Sleep dedup across midnight: 19:49 Dec 2 and 00:05 Dec 3 share trading session 2026-12-02
+    dec2_evening = config.TIMEZONE.localize(datetime(2026, 12, 2, 19, 49))
     state = _load()
-    sent1, deploy1 = scan_once.send_sleep_if_needed(bot, state, now=thursday_midnight)
+    sent1, deploy1 = scan_once.send_sleep_if_needed(bot, state, now=dec2_evening)
     assert sent1 is True and deploy1 is True
     assert bot.send_message.call_count == 1
+    assert "02 Dec 2026" in bot.send_message.call_args_list[0][0][0]
 
-    sent2, deploy2 = scan_once.send_sleep_if_needed(bot, _load(), now=thursday_midnight + timedelta(minutes=5))
+    dec3_midnight = config.TIMEZONE.localize(datetime(2026, 12, 3, 0, 5))
+    sent2, deploy2 = scan_once.send_sleep_if_needed(bot, _load(), now=dec3_midnight)
     assert sent2 is False and deploy2 is False
     assert bot.send_message.call_count == 1
 
-    # 2) Wakeup dedup via --auto / run_gold_scan
-    thursday_morning = config.TIMEZONE.localize(datetime(2026, 11, 26, 10, 5))
-    assert scan_once.should_send_wakeup(_load(), now=thursday_morning) is True
+    # 2) Wakeup is disabled: 10:05 AM scan must NOT send any wakeup message
+    thursday_morning = config.TIMEZONE.localize(datetime(2026, 12, 3, 10, 5))
+    assert scan_once.should_send_wakeup(_load(), now=thursday_morning) is False
 
     df4h = _make_indicator_df(210, "4h", bullish=True)
     df1h = _make_indicator_df(210, "1h", bullish=True)
@@ -460,18 +466,19 @@ def test_scan_once_wakeup_and_sleep_dedup(monkeypatch, tmp_path):
     monkeypatch.setattr(scan_runner, "export_dashboard_snapshot", lambda **kw: None)
 
     scan_once._run_auto_mode(bot, now=thursday_morning)
-    assert bot.send_message.call_count == 2  # wakeup sent
-    assert scan_once.should_send_wakeup(_load(), now=thursday_morning + timedelta(minutes=5)) is False
+    assert bot.send_message.call_count == 1  # No wakeup message sent
 
     # 3) Weekend skips scan and returns should_deploy=False when news unchanged
-    saturday = config.TIMEZONE.localize(datetime(2026, 11, 28, 12, 0))
+    saturday = config.TIMEZONE.localize(datetime(2026, 12, 5, 12, 0))
     assert scan_once._run_auto_mode(bot, now=saturday) is False
-    assert bot.send_message.call_count == 2
+    assert bot.send_message.call_count == 1
 
 
 def test_scan_once_cli_wakeup_and_sleep_write_github_output_and_dedup(monkeypatch, tmp_path):
     state_path = tmp_path / "state.json"
     gh_out = tmp_path / "gh_output.txt"
+    hist_path = tmp_path / "dash_hist.json"
+    hist_path.write_text(json.dumps({"signals": [], "news": []}), encoding="utf-8")
 
     monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
     monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", True)
@@ -482,7 +489,9 @@ def test_scan_once_cli_wakeup_and_sleep_write_github_output_and_dedup(monkeypatc
     monkeypatch.setattr(scan_runner, "load_state", lambda path=None: load_state(str(state_path)))
     monkeypatch.setattr(scan_runner, "save_state", lambda st, path=None: save_state(st, str(state_path)))
     monkeypatch.setattr(scan_once, "get_gold_price", lambda: {"price": 3500.0, "change_24h": 0.0, "source": "TEST"})
+    monkeypatch.setattr(scan_once, "get_gold_5m", lambda limit=1500: pd.DataFrame())
     monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: bool(price))
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
 
     sent_messages = []
 
@@ -513,27 +522,22 @@ def test_scan_once_cli_wakeup_and_sleep_write_github_output_and_dedup(monkeypatc
     monkeypatch.setattr(scan_runner, "scan_all_engines", lambda *a, **kw: ([], "خنثی", "ok"))
     monkeypatch.setattr(scan_runner, "export_dashboard_snapshot", lambda **kw: None)
 
+    # --wakeup no longer sends any wakeup message
     monkeypatch.setattr(sys, "argv", ["scan_once.py", "--wakeup"])
+    scan_once.main()
+    assert len(sent_messages) == 0
+
+    # First --sleep sends end-of-day report; second --sleep skips and sets should_deploy=false
+    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--sleep"])
     scan_once.main()
     assert len(sent_messages) == 1
 
-    # Second --wakeup same day must NOT send duplicate wakeup
-    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--wakeup"])
+    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--sleep"])
     scan_once.main()
     assert len(sent_messages) == 1
-
-    # First --sleep sends goodnight; second --sleep skips and sets should_deploy=false
-    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--sleep"])
-    scan_once.main()
-    assert len(sent_messages) == 2
-
-    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--sleep"])
-    scan_once.main()
-    assert len(sent_messages) == 2
 
     outputs = gh_out.read_text(encoding="utf-8").splitlines()
     assert outputs == [
-        "should_deploy=true",
         "should_deploy=true",
         "should_deploy=true",
         "should_deploy=false",
@@ -621,7 +625,8 @@ def test_risk_guard_spread_and_high_impact_news_warning():
         total_checks=1,
     )
     formatted = format_signal(sig, price, risk_info=risk)
-    assert "اسپرد لحظه‌ای" in formatted
+    assert "🚨 سیگنال معاملاتی جدید 🥶" in formatted
+    assert "اسپرد بالا" in formatted
     assert "Core PCE Price Index" in formatted
 
 
@@ -669,7 +674,7 @@ def test_lifecycle_events_1r_tp_sl_and_no_duplicates():
     evs3 = dashboard_export._evaluate_open_signals(signals, df2)
     assert len(evs3) == 1
     assert evs3[0]["type"] == "TP_HIT"
-    assert "تارگت سیگنال تاچ شد" in format_lifecycle_event(evs3[0])
+    assert "تارگت خوردیم✅💲" in format_lifecycle_event(evs3[0])
 
     # Fourth check: already closed -> no further events
     evs4 = dashboard_export._evaluate_open_signals(signals, df2)
@@ -823,7 +828,7 @@ def test_sequential_signal_numbering_and_lifecycle_reference(monkeypatch, tmp_pa
         lambda *a, **kw: ([_make_sig("اسنایپر پولبک (15M)", "2026-11-26 11:45:00")], "صعودی", "ok"),
     )
     scan_runner.run_gold_scan(bot, is_manual=False)
-    assert "سیگنال طلا #1 —" in sent_texts[0]
+    assert "XAU/USD | سیگنال #1" in sent_texts[0]
     assert load_state(str(state_path))["last_signal_num"] == 1
 
     # Failed send must NOT burn #2
@@ -839,7 +844,7 @@ def test_sequential_signal_numbering_and_lifecycle_reference(monkeypatch, tmp_pa
     # Signal #2 succeeds (manual so bypasses 120m cooldown cleanly)
     bot.send_message.side_effect = _capture_send
     scan_runner.run_gold_scan(bot, is_manual=True)
-    assert "سیگنال طلا #2 —" in sent_texts[1]
+    assert "سیگنال #2" in sent_texts[1]
     assert load_state(str(state_path))["last_signal_num"] == 2
 
     exported = json.loads(out_path.read_text(encoding="utf-8"))
@@ -1225,7 +1230,8 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     from bot.formatter import format_weekly_report
     msg = format_weekly_report(stats)
     assert "0.01" in msg and "0.02" in msg and "0.03" in msg
-    assert "+$4.50" in msg and "-$3.00" in msg
+    assert "+$0.50" in msg and "+$1.00" in msg and "+$1.50" in msg
+    assert "وضعیت نامعلوم: 1" in msg
 
     # Verify Friday 22:35 Tehran stays active (no early 10:30 PM sleep), and
     # Friday midnight / Sat 00:05 Tehran auto-mode sends sleep + weekly report once (deduped)
@@ -1296,8 +1302,7 @@ def test_mfe_mae_tracking_in_sl_and_tp_messages():
     assert sigs[0]["max_profit_r"] == 1.2
     sl_ev = next(e for e in evs if e["type"] == "SL_HIT")
     sl_msg = format_lifecycle_event(sl_ev)
-    assert "+12.0 pips" in sl_msg
-    assert "+$1.20" in sl_msg and "+$2.40" in sl_msg and "+$3.60" in sl_msg
+    assert sl_msg == "📊 سیگنال #7 | EUR/USD\nاستاپ خورد❌"
 
     # Winning trade that dipped -4.0 pips before hitting TP (+15.0 pips)
     df5_tp = pd.DataFrame(
@@ -1329,9 +1334,7 @@ def test_mfe_mae_tracking_in_sl_and_tp_messages():
     assert sigs_tp[0]["auto_outcome"] == "TP_HIT"
     assert sigs_tp[0]["max_dd_pips"] == 4.0
     tp_msg = format_lifecycle_event(evs_tp[0])
-    assert "+15.0 pips" in tp_msg
-    assert "+$1.50" in tp_msg and "+$4.50" in tp_msg
-    assert "-4.0 pips" in tp_msg
+    assert tp_msg == "📊 سیگنال #8 | EUR/USD\nتارگت خوردیم✅💲"
 
 
 def test_be_outcome_preserved_when_5m_window_rolls_forward():
@@ -1418,7 +1421,7 @@ def test_manual_scan_same_bar_sends_preview_without_duplicating_number(tmp_path,
     scan_runner.run_eurusd_scan(bot, is_manual=False, state=state)
     assert state["last_signal_num"] == 1
     assert state["last_engine_bar"][sig.strategy_name] == candle_ts
-    assert "(EUR/USD) #1" in bot.send_message.call_args_list[-1][0][0]
+    assert "EUR/USD | سیگنال #1" in bot.send_message.call_args_list[-1][0][0]
 
     # 2) Immediate --manual scan on the SAME candle_ts sends preview, does NOT bump to #2
     scan_runner.run_eurusd_scan(bot, is_manual=True, state=state)
@@ -1426,6 +1429,118 @@ def test_manual_scan_same_bar_sends_preview_without_duplicating_number(tmp_path,
     assert state["last_engine_bar"][sig.strategy_name] == candle_ts
     manual_msg = bot.send_message.call_args_list[-1][0][0]
     assert "پیش‌نمایش اسکن دستی" in manual_msg
+
+
+def test_new_minimal_message_templates_and_daily_sleep_report():
+    from bot.formatter import format_sleep_message
+    from strategies.weekly_report import compute_daily_stats
+
+    sat_0005 = config.TIMEZONE.localize(datetime(2026, 12, 3, 0, 5))
+    signals = [
+        {
+            "id": "d1",
+            "symbol": "EUR/USD",
+            "signal_num": 1,
+            "timestamp_utc": "2026-12-02T09:00:00Z",  # 12:30 Tehran Dec 2
+            "direction": "BUY",
+            "entry": 1.08000,
+            "stop_loss": 1.07900,
+            "take_profit": 1.08150,
+            "rr_ratio": 1.5,
+            "auto_outcome": "TP_HIT",
+            "be_outcome": "TP_HIT",
+        },
+        {
+            "id": "d2",
+            "symbol": "EUR/USD",
+            "signal_num": 2,
+            "timestamp_utc": "2026-12-02T14:00:00Z",  # 17:30 Tehran Dec 2
+            "direction": "SELL",
+            "entry": 1.08300,
+            "stop_loss": 1.08400,
+            "take_profit": 1.08150,
+            "rr_ratio": 1.5,
+            "auto_outcome": "SL_HIT",
+            "be_outcome": "SL_HIT",
+        },
+        {
+            "id": "d3",
+            "symbol": "EUR/USD",
+            "signal_num": 3,
+            "timestamp_utc": "2026-12-02T19:30:00Z",  # 23:00 Tehran Dec 2
+            "direction": "SELL",
+            "entry": 1.08400,
+            "stop_loss": 1.08500,
+            "take_profit": 1.08250,
+            "rr_ratio": 1.5,
+            "auto_outcome": "OPEN",
+            "be_outcome": "OPEN",
+        },
+        {
+            "id": "prev_day",
+            "symbol": "EUR/USD",
+            "signal_num": 0,
+            "timestamp_utc": "2026-12-01T12:00:00Z",  # Dec 1 -> excluded
+            "direction": "BUY",
+            "entry": 1.08000,
+            "stop_loss": 1.07900,
+            "take_profit": 1.08150,
+            "rr_ratio": 1.5,
+            "auto_outcome": "TP_HIT",
+            "be_outcome": "TP_HIT",
+        },
+    ]
+
+    daily = compute_daily_stats(signals, symbol="EUR/USD", now=sat_0005)
+    assert daily["session_date"] == "2026-12-02"
+    assert daily["date_label"] == "02 Dec 2026"
+    assert daily["total"] == 3
+    assert daily["tp_count"] == 1
+    assert daily["sl_count"] == 1
+    assert daily["unknown_count"] == 1
+
+    eod_msg = format_sleep_message(
+        {"price": 1.08387, "change_24h": -0.17},
+        symbol="EUR/USD",
+        decimals=5,
+        stats=daily,
+    )
+    assert "🌙 گزارش پایان روز معاملاتی" in eod_msg
+    assert "EUR/USD | 02 Dec 2026" in eod_msg
+    assert "کل معاملات: 3" in eod_msg
+    assert "🎯 معاملات موفق: 1" in eod_msg
+    assert "🛑 معاملات ناموفق: 1" in eod_msg
+    assert "⏳ وضعیت نامعلوم: 1" in eod_msg
+    assert "📈 نرخ موفقیت: 50%" in eod_msg
+    assert "0.01 +$0.50" in eod_msg
+    assert "💹 آخرین قیمت: 1.08387" in eod_msg
+
+    # Empty day message
+    empty_msg = format_sleep_message(
+        {"price": 1.08387},
+        symbol="EUR/USD",
+        decimals=5,
+        stats={"total": 0, "date_label": "02 Dec 2026"},
+    )
+    assert "EUR/USD | 02 Dec 2026" in empty_msg
+    assert "امروز معامله‌ای ثبت نشد." in empty_msg
+
+    # Breakeven 1R message
+    be_msg = format_lifecycle_event({
+        "type": "BREAKEVEN_1R",
+        "signal": {
+            "symbol": "EUR/USD",
+            "decimals": 5,
+            "signal_num": 5,
+            "direction": "SELL",
+            "entry": 1.08240,
+            "take_profit": 1.08150,
+        },
+    })
+    assert "🛡️ هشدار ریسک‌فری | +1R" in be_msg
+    assert "📊 سیگنال #5 | EUR/USD" in be_msg
+    assert "📉 موقعیت: SELL" in be_msg
+    assert "استاپ لاس را به نقطه ورود منتقل کنید (Break Even)." in be_msg
 
 
 

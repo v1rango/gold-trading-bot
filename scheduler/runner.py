@@ -6,10 +6,10 @@ logger    = logging.getLogger(__name__)
 TEHRAN_TZ = pytz.timezone("Asia/Tehran")
 
 
-def setup_scheduler(scan_job, daily_job, sleep_job=None, weekly_job=None) -> BlockingScheduler:
+def setup_scheduler(scan_job, daily_job=None, sleep_job=None, weekly_job=None) -> BlockingScheduler:
     """
     scan_job   → every 5 min between 10:00 and 23:55 (Tehran)
-    daily_job  → every day at 10:00 AM (Tehran)
+    daily_job  → optional daily job at 10:00 AM (Tehran)
     sleep_job  → every day at 00:00 AM (Tehran)
     weekly_job → every Saturday at 00:00 AM (Tehran, end of Friday session)
     """
@@ -25,15 +25,15 @@ def setup_scheduler(scan_job, daily_job, sleep_job=None, weekly_job=None) -> Blo
         max_instances=1,
     )
 
-    # Daily wakeup at 10:00 AM (Mon-Fri)
-    scheduler.add_job(
-        daily_job,
-        trigger=CronTrigger(day_of_week="mon-fri", hour=10, minute=0, timezone=TEHRAN_TZ),
-        id="daily_summary",
-        name="Daily Wakeup",
-        misfire_grace_time=120,
-        max_instances=1,
-    )
+    if daily_job is not None:
+        scheduler.add_job(
+            daily_job,
+            trigger=CronTrigger(day_of_week="mon-fri", hour=10, minute=0, timezone=TEHRAN_TZ),
+            id="daily_summary",
+            name="Daily Wakeup",
+            misfire_grace_time=120,
+            max_instances=1,
+        )
 
     # Goodnight message at 00:00 midnight (Tue-Sat = end of Mon-Fri sessions)
     if sleep_job is not None:

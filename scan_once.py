@@ -36,7 +36,9 @@ from data.dashboard_export import refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
 from strategies.scan_runner import run_eurusd_scan, run_gold_scan
 from strategies.weekly_report import (
+    generate_live_daily_stats,
     generate_live_weekly_stats,
+    get_session_window_utc,
     mark_weekly_report_sent,
     should_send_weekly_report,
 )
@@ -56,9 +58,8 @@ def _set_github_output(key: str, value: str) -> None:
 
 
 def should_send_wakeup(state: dict, now: Optional[datetime] = None) -> bool:
-    """Return True if wakeup has not yet been sent for today's Tehran date."""
-    now = now or datetime.now(TIMEZONE)
-    return state.get("last_wakeup_date") != now.strftime("%Y-%m-%d")
+    """Wakeup notifications are disabled."""
+    return False
 
 
 def send_sleep_if_needed(
@@ -68,16 +69,17 @@ def send_sleep_if_needed(
     state_path: Optional[str] = None,
 ) -> tuple[bool, bool]:
     """
-    Send goodnight message at most once per Tehran date using state file.
-    Returns (sent_sleep_msg, should_deploy_dashboard).
+    Send end-of-day report at most once per Tehran trading session (10:00 -> 00:00+1)
+    using state file. Returns (sent_sleep_msg, should_deploy_dashboard).
     """
     now = now or datetime.now(TIMEZONE)
-    today_str = now.strftime("%Y-%m-%d")
+    _, _, session_key, session_label = get_session_window_utc(now)
     is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
+    sym = "EUR/USD" if is_fx else "XAU/USD"
     resolved_state_path = state_path or (EURUSD_STATE_FILE if is_fx else None)
 
-    if state.get("last_sleep_date") == today_str:
-        logger.info("Goodnight message already sent today; skipping.")
+    if state.get("last_sleep_date") == session_key:
+        logger.info("Goodnight message already sent for this trading session; skipping.")
         changed = False
         try:
             changed = refresh_dashboard_from_cache()
@@ -86,19 +88,28 @@ def send_sleep_if_needed(
         return False, changed
 
     price = get_eurusd_price() if is_fx else get_gold_price()
+    df5m = None
+    try:
+        df5m = get_eurusd_5m(limit=1500) if is_fx else get_gold_5m(limit=1500)
+    except Exception as e:
+        logger.warning(f"Could not fetch 5m bars for daily report refresh: {e}")
+
+    daily_stats = generate_live_daily_stats(symbol=sym, df5m=df5m, now=now)
     sleep_msg = format_sleep_message(
         price,
-        symbol="EUR/USD" if is_fx else "XAU/USD",
+        symbol=sym,
         decimals=EURUSD_DECIMALS if is_fx else 2,
+        stats=daily_stats,
+        session_date_label=session_label,
     )
     sent = bot.send_message(sleep_msg, reply_markup=bot.get_main_keyboard())
     if sent:
-        state["last_sleep_date"] = today_str
+        state["last_sleep_date"] = session_key
         if resolved_state_path:
             save_state(state, resolved_state_path)
         else:
             save_state(state)
-        logger.info("Goodnight message sent.")
+        logger.info(f"Goodnight message sent for session {session_key}.")
     changed = sent
     try:
         if refresh_dashboard_from_cache(price):
@@ -169,16 +180,12 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
         except Exception:
             return False
 
-    # 3. Morning wakeup check (10:00 - 10:25 Tehran, Mon-Fri)
-    send_wakeup = False
-    if now.hour == START_HOUR and now.minute <= 25 and should_send_wakeup(state, now=now):
-        send_wakeup = True
-
+    # 3. Scan active engines (wakeup message disabled)
     if ENABLE_EURUSD_SIGNALS:
-        run_eurusd_scan(bot, is_manual=False, send_wakeup_msg=send_wakeup, state=state, now=now)
+        run_eurusd_scan(bot, is_manual=False, send_wakeup_msg=False, state=state, now=now)
     if ENABLE_GOLD_SIGNALS:
         gold_state = state if not is_fx_only else load_state()
-        run_gold_scan(bot, is_manual=False, send_wakeup_msg=(send_wakeup and not ENABLE_EURUSD_SIGNALS), state=gold_state, now=now)
+        run_gold_scan(bot, is_manual=False, send_wakeup_msg=False, state=gold_state, now=now)
     return True
 
 
@@ -243,20 +250,14 @@ def main():
     try:
         is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
         state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
-        send_wakeup = False
-        if args.wakeup:
-            if should_send_wakeup(state):
-                send_wakeup = True
-            else:
-                logger.info("Wakeup message already sent today; running scan without duplicate wakeup.")
         if ENABLE_EURUSD_SIGNALS:
-            run_eurusd_scan(bot, is_manual=args.manual, send_wakeup_msg=send_wakeup, state=state)
+            run_eurusd_scan(bot, is_manual=args.manual, send_wakeup_msg=False, state=state)
         if ENABLE_GOLD_SIGNALS:
             gold_state = state if not is_fx else load_state()
             run_gold_scan(
                 bot,
                 is_manual=args.manual,
-                send_wakeup_msg=(send_wakeup and not ENABLE_EURUSD_SIGNALS),
+                send_wakeup_msg=False,
                 state=gold_state,
             )
         _set_github_output("should_deploy", "true")
