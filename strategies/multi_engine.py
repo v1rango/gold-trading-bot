@@ -33,6 +33,7 @@ def _apply_state_defaults(data: dict) -> dict:
     data.setdefault("last_engine_bar", {})
     data.setdefault("last_wakeup_date", "")
     data.setdefault("last_sleep_date", "")
+    data.setdefault("last_sleep_session", "")
     data.setdefault("last_signal_num", 0)
     return data
 

@@ -74,7 +74,7 @@ jobs:
             elif [ "${{ inputs.mode }}" = "sleep" ]; then
               python scan_once.py --sleep
             elif [ "${{ inputs.mode }}" = "weekly_report" ]; then
-              python scan_once.py --weekly-report
+              python scan_once.py --weekly-report --force
             else
               python scan_once.py --manual
             fi

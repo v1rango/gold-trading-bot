@@ -78,7 +78,7 @@ def send_sleep_if_needed(
     sym = "EUR/USD" if is_fx else "XAU/USD"
     resolved_state_path = state_path or (EURUSD_STATE_FILE if is_fx else None)
 
-    if state.get("last_sleep_date") == session_key:
+    if state.get("last_sleep_session") == session_key:
         logger.info("Goodnight message already sent for this trading session; skipping.")
         changed = False
         try:
@@ -104,6 +104,7 @@ def send_sleep_if_needed(
     )
     sent = bot.send_message(sleep_msg, reply_markup=bot.get_main_keyboard())
     if sent:
+        state["last_sleep_session"] = session_key
         state["last_sleep_date"] = session_key
         if resolved_state_path:
             save_state(state, resolved_state_path)
@@ -196,6 +197,7 @@ def main():
     parser.add_argument("--wakeup", action="store_true", help="Send 10:00 AM wakeup message and scan")
     parser.add_argument("--sleep",  action="store_true", help="Send end-of-day goodnight message")
     parser.add_argument("--weekly-report", action="store_true", help="Send weekly TP/SL & lot-size PnL report")
+    parser.add_argument("--force", action="store_true", help="Force weekly report even if already sent this week")
     args = parser.parse_args()
 
     try:
@@ -216,7 +218,7 @@ def main():
             is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
             state_path = EURUSD_STATE_FILE if is_fx else None
             state = load_state(state_path) if state_path else load_state()
-            sent = send_weekly_report_if_needed(bot, state, force=True, state_path=state_path)
+            sent = send_weekly_report_if_needed(bot, state, force=args.force, state_path=state_path)
             _set_github_output("should_deploy", "true" if sent else "false")
         except Exception as e:
             logger.error(f"Error sending weekly report: {redact_secrets(e, token)}", exc_info=True)

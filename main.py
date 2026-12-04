@@ -91,7 +91,7 @@ def send_sleep() -> None:
         state_path = EURUSD_STATE_FILE if is_fx else None
         state = load_state(state_path) if state_path else load_state()
         _, _, session_key, session_label = get_session_window_utc()
-        if state.get("last_sleep_date") == session_key:
+        if state.get("last_sleep_session") == session_key:
             logger.info("Sleep message already sent for this trading session; skipping.")
             return
 
@@ -111,6 +111,7 @@ def send_sleep() -> None:
             session_date_label=session_label,
         )
         if bot.send_message(msg, reply_markup=bot.get_main_keyboard()):
+            state["last_sleep_session"] = session_key
             state["last_sleep_date"] = session_key
             if state_path:
                 save_state(state, state_path)

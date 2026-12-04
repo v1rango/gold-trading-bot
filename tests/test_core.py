@@ -1689,6 +1689,61 @@ def test_mongo_store_migration_override_and_secret_redaction(monkeypatch, tmp_pa
     assert mongo_store.is_mongo_enabled() is False
 
 
+def test_legacy_last_sleep_date_does_not_block_and_weekly_cron_dedup(monkeypatch, tmp_path):
+    state_path = tmp_path / "state_eurusd.json"
+    hist_path = tmp_path / "dash_hist.json"
+    state_path.write_text(json.dumps({"last_sleep_date": "2026-12-03"}), encoding="utf-8")
+    hist_path.write_text(json.dumps({"signals": [], "news": []}), encoding="utf-8")
+
+    monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "validate_telegram_config", lambda: ("999:TEST_TOKEN", ["111"]))
+    monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
+    monkeypatch.setattr(scan_once, "save_state", lambda st, path=None: save_state(st, str(state_path)))
+    monkeypatch.setattr(scan_once, "get_eurusd_price", lambda: {"price": 1.08300, "change_24h": 0.0, "source": "TEST"})
+    monkeypatch.setattr(scan_once, "get_eurusd_5m", lambda limit=1500: pd.DataFrame())
+    monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: True)
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+
+    sent = []
+
+    class FakeBot:
+        def __init__(self, token, chat_ids):
+            pass
+
+        def get_main_keyboard(self):
+            return {}
+
+        def send_message(self, text, **kwargs):
+            sent.append(text)
+            return True
+
+    monkeypatch.setattr(scan_once, "TelegramBot", FakeBot)
+
+    # Legacy last_sleep_date="2026-12-03" must NOT block Dec 3 EOD report at Dec 4 00:05
+    dec4_0005 = config.TIMEZONE.localize(datetime(2026, 12, 4, 0, 5))
+    bot = FakeBot("t", ["1"])
+    sent_flag, _ = scan_once.send_sleep_if_needed(bot, load_state(str(state_path)), now=dec4_0005)
+    assert sent_flag is True
+    assert load_state(str(state_path))["last_sleep_session"] == "2026-12-03"
+
+    # Second call for same session skips
+    sent_flag2, _ = scan_once.send_sleep_if_needed(bot, load_state(str(state_path)), now=dec4_0005 + timedelta(minutes=5))
+    assert sent_flag2 is False
+
+    # Weekly report: scheduled --weekly-report (no --force) must NOT duplicate after first send
+    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--weekly-report"])
+    scan_once.main()
+    count_after_first = len(sent)
+    scan_once.main()
+    assert len(sent) == count_after_first
+
+    # Explicit --weekly-report --force DOES resend when manually requested
+    monkeypatch.setattr(sys, "argv", ["scan_once.py", "--weekly-report", "--force"])
+    scan_once.main()
+    assert len(sent) == count_after_first + 1
+
+
 
 
 
