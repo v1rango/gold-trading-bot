@@ -111,26 +111,34 @@ def _simulate_trade_exit(
     spread_points: float = 0.0,
     move_to_be_at_1r: bool = False,
     flat_hour_utc: Optional[int] = None,
+    commission_points: float = 0.0,
 ) -> Tuple[float, pd.Timestamp, str]:
-    """Simulate bar-by-bar exit with pessimistic SL-first ordering inside a bar."""
-    half_spread = spread_points / 2.0
+    """
+    Simulate bar-by-bar exit with realistic Bid/Ask execution and SL-first ordering:
+      - BUY enters at Ask (`entry + spread_points`) and exits on Bid (`bar` OHLC).
+      - SELL enters at Bid (`entry`) and exits on Ask (`bar + spread_points`).
+    """
     if sig.direction == "BUY":
-        fill = sig.entry + half_spread
+        fill = sig.entry + spread_points
         risk = max(fill - sig.stop_loss, 1e-6)
         tp = sig.take_profit
         sl = sig.stop_loss
         be_trigger = fill + risk
+        be_stop = fill + commission_points
     else:
-        fill = sig.entry - half_spread
+        fill = sig.entry
         risk = max(sig.stop_loss - fill, 1e-6)
         tp = sig.take_profit
         sl = sig.stop_loss
         be_trigger = fill - risk
+        be_stop = fill - commission_points
 
     moved_to_be = False
     for ts, bar in future_bars.iterrows():
         if flat_hour_utc is not None and ts.hour >= flat_hour_utc:
-            return float(bar["open"]), ts, "TIME_STOP"
+            raw_open = float(bar["open"])
+            exit_px = raw_open if sig.direction == "BUY" else (raw_open + spread_points)
+            return exit_px, ts, "TIME_STOP"
         hi = float(bar["high"])
         lo = float(bar["low"])
         if sig.direction == "BUY":
@@ -139,20 +147,23 @@ def _simulate_trade_exit(
             if hi >= tp:
                 return tp, ts, "TP"
             if move_to_be_at_1r and not moved_to_be and hi >= be_trigger:
-                sl = fill
+                sl = be_stop
                 moved_to_be = True
         else:
-            if hi >= sl:
+            ask_hi = hi + spread_points
+            ask_lo = lo + spread_points
+            if ask_hi >= sl:
                 return sl, ts, ("BE" if moved_to_be else "SL")
-            if lo <= tp:
+            if ask_lo <= tp:
                 return tp, ts, "TP"
-            if move_to_be_at_1r and not moved_to_be and lo <= be_trigger:
-                sl = fill
+            if move_to_be_at_1r and not moved_to_be and ask_lo <= be_trigger:
+                sl = be_stop
                 moved_to_be = True
 
     last_ts = future_bars.index[-1]
     last_close = float(future_bars.iloc[-1]["close"])
-    return last_close, last_ts, "OPEN_END"
+    exit_px = last_close if sig.direction == "BUY" else (last_close + spread_points)
+    return exit_px, last_ts, "OPEN_END"
 
 
 def _tehran_hour(ts_utc_naive: pd.Timestamp) -> int:
@@ -170,6 +181,7 @@ def run_backtest(
     active_hours_tehran: Optional[Tuple[int, int]] = (10, 24),
     active_hours_utc: Optional[Tuple[int, int]] = None,
     spread_points: float = 0.40,
+    commission_points: float = 0.0,
     enforce_cooldown: bool = True,
     single_position_only: bool = True,
     move_to_be_at_1r: bool = False,
@@ -268,14 +280,13 @@ def run_backtest(
                 spread_points=spread_points,
                 move_to_be_at_1r=move_to_be_at_1r,
                 flat_hour_utc=flat_hour_utc,
+                commission_points=commission_points,
             )
 
-            half_spread = spread_points / 2.0
-            fill = sig.entry + half_spread if sig.direction == "BUY" else sig.entry - half_spread
+            fill = sig.entry + spread_points if sig.direction == "BUY" else sig.entry
             risk_pts = max(abs(fill - sig.stop_loss), 1e-6)
-            raw_pts = (exit_price - fill) if sig.direction == "BUY" else (fill - exit_price)
-            if outcome == "BE":
-                raw_pts = 0.0
+            gross_pts = (exit_price - fill) if sig.direction == "BUY" else (fill - exit_price)
+            raw_pts = 0.0 if outcome == "BE" else (gross_pts - commission_points)
             pnl_r = raw_pts / risk_pts
 
             trades.append(

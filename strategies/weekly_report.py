@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from config import START_HOUR, TIMEZONE
+from config import EURUSD_COMMISSION_PIPS, START_HOUR, TIMEZONE
 from data.dashboard_export import _evaluate_open_signals, _load_history, _save_history
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,7 @@ def _compute_period_stats(
     symbol: str = "EUR/USD",
     lots: Tuple[float, ...] = DEFAULT_LOTS,
     use_be_outcome: bool = True,
+    commission_pips: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Compute TP/SL/BE/Open counts and dollar PnL per lot size for signals within [start_utc, end_utc].
@@ -113,6 +114,7 @@ def _compute_period_stats(
 
     gross_profit_pips = 0.0
     gross_loss_pips = 0.0
+    total_comm_pips = 0.0
     net_r = 0.0
     sl_mfe_list: List[float] = []
     trade_lines: List[Dict[str, Any]] = []
@@ -134,20 +136,30 @@ def _compute_period_stats(
         out = s.get("be_outcome") if (use_be_outcome and s.get("be_outcome")) else raw_out
         tp_pips = abs(tp - entry) / pip_size
         sl_pips = abs(entry - sl) / pip_size
+        sig_comm = (
+            float(s["commission_pips"])
+            if s.get("commission_pips") is not None
+            else (float(commission_pips) if commission_pips is not None else 0.0)
+        )
+        comm_r = (sig_comm / sl_pips) if sl_pips > 0 else 0.0
 
         if out == "TP_HIT":
             tp_count += 1
-            pips = tp_pips
+            pips = tp_pips - sig_comm
             gross_profit_pips += tp_pips
-            net_r += rr if rr > 0 else (tp_pips / sl_pips if sl_pips > 0 else 1.5)
+            total_comm_pips += sig_comm
+            net_r += (rr if rr > 0 else (tp_pips / sl_pips if sl_pips > 0 else 1.5)) - comm_r
         elif out == "SL_HIT":
             sl_count += 1
-            pips = -sl_pips
+            pips = -sl_pips - sig_comm
             gross_loss_pips += sl_pips
-            net_r -= 1.0
+            total_comm_pips += sig_comm
+            net_r -= (1.0 + comm_r)
         elif out == "BE_HIT":
             be_count += 1
-            pips = 0.0
+            pips = -sig_comm
+            total_comm_pips += sig_comm
+            net_r -= comm_r
         else:
             open_count += 1
             pips = 0.0
@@ -160,7 +172,7 @@ def _compute_period_stats(
             "timestamp_tehran": s.get("timestamp_tehran", ""),
         })
 
-    net_pips = gross_profit_pips - gross_loss_pips
+    net_pips = gross_profit_pips - gross_loss_pips - total_comm_pips
     decided = tp_count + sl_count
     win_rate = (tp_count / decided * 100.0) if decided > 0 else 0.0
 
@@ -169,13 +181,17 @@ def _compute_period_stats(
         usd_per_pip = lot * usd_per_pip_per_lot
         profit_usd = round(gross_profit_pips * usd_per_pip, 2)
         loss_usd = round(gross_loss_pips * usd_per_pip, 2)
+        comm_usd = round(total_comm_pips * usd_per_pip, 2)
         net_usd = round(net_pips * usd_per_pip, 2)
-        lot_breakdown.append({
+        lot_row: Dict[str, Any] = {
             "lot": lot,
             "profit_usd": profit_usd,
             "loss_usd": loss_usd,
             "net_usd": net_usd,
-        })
+        }
+        if comm_usd > 0:
+            lot_row["commission_usd"] = comm_usd
+        lot_breakdown.append(lot_row)
 
     avg_sl_mfe_pips = round(sum(sl_mfe_list) / len(sl_mfe_list), 1) if sl_mfe_list else None
     max_sl_mfe_pips = round(max(sl_mfe_list), 1) if sl_mfe_list else None
@@ -208,6 +224,7 @@ def compute_daily_stats(
     lots: Tuple[float, ...] = DEFAULT_LOTS,
     now: Optional[datetime] = None,
     use_be_outcome: bool = True,
+    commission_pips: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Compute daily TP/SL/unknown counts and lot-size USD PnL for the active/just-ended Tehran session."""
     start_utc, end_utc, session_key, session_label = get_session_window_utc(now)
@@ -218,6 +235,7 @@ def compute_daily_stats(
         symbol=symbol,
         lots=lots,
         use_be_outcome=use_be_outcome,
+        commission_pips=commission_pips,
     )
     stats["session_date"] = session_key
     stats["date_label"] = session_label
@@ -230,6 +248,7 @@ def compute_weekly_stats(
     lots: Tuple[float, ...] = DEFAULT_LOTS,
     now_utc: Optional[datetime] = None,
     use_be_outcome: bool = True,
+    commission_pips: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Compute weekly TP/SL/BE/Open counts and dollar PnL per lot size."""
     week_start, now, week_key = get_week_window_utc(now_utc)
@@ -240,6 +259,7 @@ def compute_weekly_stats(
         symbol=symbol,
         lots=lots,
         use_be_outcome=use_be_outcome,
+        commission_pips=commission_pips,
     )
     start_tehran_dt = week_start.astimezone(TIMEZONE)
     end_tehran_dt = now.astimezone(TIMEZONE)
@@ -267,7 +287,8 @@ def generate_live_daily_stats(
 ) -> Dict[str, Any]:
     """Load persisted signal history, refresh open outcomes if df5m is supplied, and return daily stats."""
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
-    return compute_daily_stats(signals, symbol=symbol, now=now)
+    comm = EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0
+    return compute_daily_stats(signals, symbol=symbol, now=now, commission_pips=comm)
 
 
 def generate_live_weekly_stats(
@@ -277,7 +298,8 @@ def generate_live_weekly_stats(
 ) -> Dict[str, Any]:
     """Load persisted signal history, refresh open outcomes if df5m is supplied, and return weekly stats."""
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
-    return compute_weekly_stats(signals, symbol=symbol, now_utc=now_utc)
+    comm = EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0
+    return compute_weekly_stats(signals, symbol=symbol, now_utc=now_utc, commission_pips=comm)
 
 
 def should_send_weekly_report(state: dict, now_utc: Optional[datetime] = None) -> bool:

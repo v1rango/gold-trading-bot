@@ -1,27 +1,33 @@
 """
-Multi-Timeframe EUR/USD Signal Engine (H1 + 30M + 15M + 5M).
+Multi-Timeframe EUR/USD Signal Engine (H1 + 30M + 15M + 5M) — Trendo ECN calibrated.
 
-Backtest-verified engines on OANDA:EURUSD (1.0 pip cost, zero look-ahead):
-  1. Asian Trend Breakout (30M)       — 11m test: PF 1.56, WR 53.2% (OOS PF 2.24)
-  2. Asian/NY Trend Breakout (15M)    — 3m test: PF 1.52–2.38, WR 52.1–63.0%
-  3. Trend + Daily VWAP Pullback (5M) — 1m test: PF 1.77, WR 58.1%, ~1.5/day
+Verified with full Bid/Ask spread + $6/lot (0.6 pip) commission:
+  1. Asian Trend Breakout (30M, 07:00-11:00 UTC) — 2Y PF 1.35 (+27.95R, Max DD 8.41R)
+  2. Trend + Daily VWAP Pullback (5M) — 45m dedup + anti-stacking
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
 from config import (
+    EURUSD_BREAKOUT_END_HOUR,
+    EURUSD_COMMISSION_PIPS,
+    EURUSD_DAILY_MAX_LOSS_R,
     EURUSD_DECIMALS,
     EURUSD_DEDUP_MINUTES,
+    EURUSD_MAX_SAME_DIR_OPEN,
     EURUSD_PIP,
     EURUSD_STATE_FILE,
+    EURUSD_STOP_LEVEL_PIPS,
     EURUSD_UTC_END_HOUR,
     EURUSD_UTC_START_HOUR,
+    START_HOUR,
+    TIMEZONE,
 )
 from strategies.multi_engine import _is_candle_fresh, load_state, save_state
 from strategies.signals import Check, TradingSignal
@@ -111,6 +117,80 @@ def record_eurusd_signal(
         state["fired_sessions"] = sessions[-40:]
 
 
+def assess_eurusd_portfolio_guard(
+    signals: Optional[List[dict]],
+    now_utc: Optional[datetime] = None,
+    max_same_dir_open: int = EURUSD_MAX_SAME_DIR_OPEN,
+    max_daily_loss_r: float = EURUSD_DAILY_MAX_LOSS_R,
+) -> Dict[str, object]:
+    """
+    Evaluate concurrent open exposure per direction and today's realized EUR/USD R.
+    Includes Trendo round-turn commission when calculating realized session PnL.
+    """
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
+
+    now_tehran = now.astimezone(TIMEZONE)
+    session_anchor = (now_tehran - timedelta(hours=START_HOUR)).date()
+    session_start_utc = TIMEZONE.localize(
+        datetime(session_anchor.year, session_anchor.month, session_anchor.day, 0, 0, 0)
+    ).astimezone(timezone.utc)
+
+    open_counts: Dict[str, int] = {"BUY": 0, "SELL": 0}
+    daily_net_r = 0.0
+    daily_decided = 0
+
+    for s in (signals or []):
+        if s.get("symbol", "XAU/USD") != "EUR/USD":
+            continue
+        raw_ts = s.get("timestamp_utc")
+        sig_dt = None
+        if raw_ts:
+            try:
+                sig_dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                if sig_dt.tzinfo is None:
+                    sig_dt = sig_dt.replace(tzinfo=timezone.utc)
+                sig_dt = sig_dt.astimezone(timezone.utc)
+            except ValueError:
+                sig_dt = None
+
+        out = s.get("auto_outcome", "OPEN")
+        direction = s.get("direction", "")
+        if out == "OPEN" and direction in open_counts:
+            if sig_dt is None or (now - sig_dt) <= timedelta(hours=24):
+                open_counts[direction] += 1
+            continue
+
+        if sig_dt is None or sig_dt < session_start_utc or sig_dt > now:
+            continue
+
+        entry = float(s.get("entry") or 0.0)
+        sl = float(s.get("stop_loss") or 0.0)
+        rr = float(s.get("rr_ratio") or 1.5)
+        sl_pips = abs(entry - sl) / EURUSD_PIP if entry > 0 and sl > 0 else 0.0
+        comm_pips = float(s.get("commission_pips") if s.get("commission_pips") is not None else EURUSD_COMMISSION_PIPS)
+        comm_r = (comm_pips / sl_pips) if sl_pips > 0 else 0.0
+
+        if out == "TP_HIT":
+            daily_net_r += rr - comm_r
+            daily_decided += 1
+        elif out == "SL_HIT":
+            daily_net_r -= (1.0 + comm_r)
+            daily_decided += 1
+
+    daily_blocked = daily_decided > 0 and daily_net_r <= -max_daily_loss_r
+    blocked_dirs = {d for d, cnt in open_counts.items() if cnt >= max_same_dir_open}
+    return {
+        "open_counts": open_counts,
+        "blocked_directions": blocked_dirs,
+        "daily_net_r": round(daily_net_r, 2),
+        "daily_loss_blocked": daily_blocked,
+    }
+
+
 def _build_eurusd_signal(
     direction: str,
     live_price: float,
@@ -125,27 +205,42 @@ def _build_eurusd_signal(
     win_prob: float,
     checks: List[Check],
     session_key: str = "",
+    max_drift_atr: float = 0.6,
+    bid_price: Optional[float] = None,
+    ask_price: Optional[float] = None,
 ) -> Optional[TradingSignal]:
     if math.isnan(atr) or atr <= 0:
         return None
-    if abs(live_price - bar_close) > 0.6 * atr:
+    if abs(live_price - bar_close) > max_drift_atr * atr:
         logger.info(
             f"{strategy_name} skipped: price drifted ({live_price:.5f} vs close {bar_close:.5f}, ATR={atr:.5f})"
         )
         return None
 
-    sl_dist = max(sl_mult * atr, min_sl_pips * EURUSD_PIP)
+    # Use realistic execution side when BBO is supplied (BUY at Ask, SELL at Bid)
+    exec_entry = (
+        float(ask_price)
+        if (direction == "BUY" and ask_price is not None and ask_price > 0)
+        else (
+            float(bid_price)
+            if (direction == "SELL" and bid_price is not None and bid_price > 0)
+            else live_price
+        )
+    )
+
+    sl_dist = max(sl_mult * atr, min_sl_pips * EURUSD_PIP, EURUSD_STOP_LEVEL_PIPS * EURUSD_PIP)
+    tp_dist = max(rr * sl_dist, EURUSD_STOP_LEVEL_PIPS * EURUSD_PIP)
     if direction == "BUY":
-        sl = round(live_price - sl_dist, EURUSD_DECIMALS)
-        tp = round(live_price + rr * sl_dist, EURUSD_DECIMALS)
+        sl = round(exec_entry - sl_dist, EURUSD_DECIMALS)
+        tp = round(exec_entry + tp_dist, EURUSD_DECIMALS)
     else:
-        sl = round(live_price + sl_dist, EURUSD_DECIMALS)
-        tp = round(live_price - rr * sl_dist, EURUSD_DECIMALS)
+        sl = round(exec_entry + sl_dist, EURUSD_DECIMALS)
+        tp = round(exec_entry - tp_dist, EURUSD_DECIMALS)
 
     passed = sum(1 for c in checks if c.passed)
     sig = TradingSignal(
         direction=direction,
-        entry=round(live_price, EURUSD_DECIMALS),
+        entry=round(exec_entry, EURUSD_DECIMALS),
         stop_loss=sl,
         take_profit=tp,
         rr_ratio=round(rr, 2),
@@ -174,6 +269,8 @@ def _check_session_breakout(
     include_ny: bool,
     win_prob: float,
     now_utc: Optional[datetime] = None,
+    bid_price: Optional[float] = None,
+    ask_price: Optional[float] = None,
 ) -> Optional[TradingSignal]:
     """
     Trend-aligned Asian (00:00-07:00 UTC) and optional Pre-NY (08:00-12:00 UTC)
@@ -184,7 +281,7 @@ def _check_session_breakout(
 
     df = _to_naive_utc_index(df)
     ts_bar = df.index[-2]
-    max_age = tf_minutes * 2 + 10
+    max_age = tf_minutes + 15
     if not _is_candle_fresh(ts_bar, max_age_minutes=max_age, now_utc=now_utc):
         return None
 
@@ -203,8 +300,8 @@ def _check_session_breakout(
         return None
 
     sessions = []
-    if 7 <= ts_bar.hour < 15:
-        asia = day_df[day_df.index.hour < 7]
+    if EURUSD_UTC_START_HOUR <= ts_bar.hour < EURUSD_BREAKOUT_END_HOUR:
+        asia = day_df[day_df.index.hour < EURUSD_UTC_START_HOUR]
         if len(asia) >= (6 if tf_minutes == 30 else 8):
             sessions.append(("LDN", float(asia["high"].max()), float(asia["low"].min())))
     if include_ny and 12 <= ts_bar.hour < 16:
@@ -243,6 +340,9 @@ def _check_session_breakout(
                 win_prob=win_prob,
                 checks=checks,
                 session_key=f"{bar_day}:{sess_name}",
+                max_drift_atr=0.6,
+                bid_price=bid_price,
+                ask_price=ask_price,
             )
 
         if (
@@ -271,6 +371,9 @@ def _check_session_breakout(
                 win_prob=win_prob,
                 checks=checks,
                 session_key=f"{bar_day}:{sess_name}",
+                max_drift_atr=0.6,
+                bid_price=bid_price,
+                ask_price=ask_price,
             )
 
     return None
@@ -289,6 +392,8 @@ def _check_vwap_ema_pullback(
     require_tf_ema200: bool,
     win_prob: float,
     now_utc: Optional[datetime] = None,
+    bid_price: Optional[float] = None,
+    ask_price: Optional[float] = None,
 ) -> Optional[TradingSignal]:
     """
     Trend + Daily VWAP + EMA20 Pullback aligned with H1 trend.
@@ -298,7 +403,7 @@ def _check_vwap_ema_pullback(
 
     df = _to_naive_utc_index(df)
     ts_bar = df.index[-2]
-    if not _is_candle_fresh(ts_bar, max_age_minutes=tf_minutes * 2 + 10, now_utc=now_utc):
+    if not _is_candle_fresh(ts_bar, max_age_minutes=tf_minutes + 6, now_utc=now_utc):
         return None
 
     t_eval = ts_bar + pd.Timedelta(minutes=tf_minutes)
@@ -360,12 +465,15 @@ def _check_vwap_ema_pullback(
                 candle_ts=str(ts_bar),
                 win_prob=win_prob,
                 checks=checks,
+                max_drift_atr=0.4,
+                bid_price=bid_price,
+                ask_price=ask_price,
             )
 
     if bear_htf and (not require_tf_ema200 or r["close"] < r["ema_200"]) and r["close"] < r["open"] and r["rsi"] > 40.0:
         touch_ema = max(r["high"], p["high"]) >= r["ema_20"] - 1.5 * EURUSD_PIP if tf_minutes >= 30 else r["high"] >= r["ema_20"] - 1.5 * EURUSD_PIP
         vwap_ok = r["close"] < r["vwap"]
-        st_cross = p["osc_k"] >= p["osc_d"] and r["osc_k"] < r["osc_d"] and r["osc_k"] > 45.0
+        st_cross = p["osc_k"] >= p["osc_d"] and r["osc_k"] < p["osc_d"] and r["osc_k"] > 45.0
         r7_turn = p["rsi_7"] > 62.0 and r["rsi_7"] < p["rsi_7"]
         sr_turn = (
             "stoch_k" in df.columns
@@ -395,6 +503,9 @@ def _check_vwap_ema_pullback(
                 candle_ts=str(ts_bar),
                 win_prob=win_prob,
                 checks=checks,
+                max_drift_atr=0.4,
+                bid_price=bid_price,
+                ask_price=ask_price,
             )
 
     return None
@@ -407,11 +518,13 @@ def scan_eurusd_engines(
     df5m: pd.DataFrame,
     live_price: float,
     now_utc: Optional[datetime] = None,
+    bid_price: Optional[float] = None,
+    ask_price: Optional[float] = None,
 ) -> Tuple[List[TradingSignal], str, str]:
     """
-    Evaluate backtest-verified EUR/USD engines in priority order:
-      1. Asian Trend Breakout (30M) — 11m PF 1.56 (OOS PF 2.24)
-      2. Trend + Daily VWAP Pullback (5M) — H1 EMA20/50/200 + VWAP + EMA20
+    Evaluate Trendo-calibrated EUR/USD engines in priority order:
+      1. Asian Trend Breakout (30M, 07:00-11:00 UTC)
+      2. Trend + Daily VWAP Pullback (5M, 45m dedup)
     Returns (candidates, htf_text, status_reason).
     """
     _, htf_text = get_eurusd_htf_bias(df1h)
@@ -428,6 +541,8 @@ def scan_eurusd_engines(
         include_ny=False,
         win_prob=55.0,
         now_utc=now_utc,
+        bid_price=bid_price,
+        ask_price=ask_price,
     )
     if sig_30_bo:
         candidates.append(sig_30_bo)
@@ -445,6 +560,8 @@ def scan_eurusd_engines(
         require_tf_ema200=False,
         win_prob=58.0,
         now_utc=now_utc,
+        bid_price=bid_price,
+        ask_price=ask_price,
     )
     if sig_5_pb:
         candidates.append(sig_5_pb)

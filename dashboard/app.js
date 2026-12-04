@@ -12,7 +12,7 @@ function getActiveInstrument() {
   const isFx = sym === "EUR/USD";
   return {
     symbol: sym,
-    tvSymbol: isFx ? "OANDA:EURUSD" : "OANDA:XAUUSD",
+    tvSymbol: isFx ? "PEPPERSTONE:EURUSD" : "OANDA:XAUUSD",
     decimals: Number(dashboardData?.market?.decimals ?? (isFx ? 5 : 2)),
     isFx,
   };
@@ -485,7 +485,10 @@ function renderBotSignals(signals) {
       if (s.auto_outcome === "TP_HIT") autoTag = `<span class="tag tag-bull mono">TP</span>`;
       if (s.auto_outcome === "SL_HIT") {
         const peakTxt = s.max_profit_pips > 0 ? ` (+${Number(s.max_profit_pips).toFixed(1)}p)` : "";
-        autoTag = `<span class="tag tag-bear mono">SL${peakTxt}</span>`;
+        const beTxt = s.be_outcome === "BE_HIT" ? ` <span class="tag tag-muted mono">BE@1R</span>` : "";
+        autoTag = `<span class="tag tag-bear mono">SL${peakTxt}</span>${beTxt}`;
+      } else if (s.be_outcome === "BE_HIT") {
+        autoTag = `<span class="tag tag-muted mono">BE@1R</span>`;
       }
 
       const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";

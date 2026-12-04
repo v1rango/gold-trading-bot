@@ -17,7 +17,12 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 import requests
 
-from config import TIMEZONE
+from config import (
+    EURUSD_BROKER_NAME,
+    EURUSD_COMMISSION_PIPS,
+    EURUSD_SYMBOL,
+    TIMEZONE,
+)
 from data.mongo_store import is_mongo_enabled, mongo_load_history, mongo_save_history
 
 logger = logging.getLogger("dashboard_export")
@@ -215,11 +220,13 @@ def _replay_signal_bars(
     initial_outcome: str,
     max_fav_pips: float,
     max_adv_pips: float,
+    spread_pips: float = 0.0,
 ) -> tuple[str, str, bool, float, float]:
-    """Chronologically replay 5m bars from signal emission to compute outcome, be_outcome, hit_1r, MFE, MAE."""
+    """Chronologically replay 5m bars using realistic Bid/Ask exits to compute outcome, be_outcome, MFE, MAE."""
     outcome = initial_outcome
     be_outcome = initial_be_outcome
     hit_1r = initial_hit_1r
+    spread_offset = max(0.0, float(spread_pips or 0.0)) * pip_size
 
     for _, bar in sub.iterrows():
         hi = float(bar["high"])
@@ -246,25 +253,27 @@ def _replay_signal_bars(
             if risk_dist > 0 and hi >= be_1r:
                 hit_1r = True
         elif direction == "SELL":
-            if be_outcome == "OPEN" and hit_1r and hi >= entry:
+            ask_hi = hi + spread_offset
+            ask_lo = lo + spread_offset
+            if be_outcome == "OPEN" and hit_1r and ask_hi >= entry:
                 be_outcome = "BE_HIT"
-            if hi >= sl:
+            if ask_hi >= sl:
                 max_adv_pips = max(max_adv_pips, risk_dist / pip_size)
                 outcome = "SL_HIT"
                 if be_outcome == "OPEN":
                     be_outcome = "SL_HIT"
                 break
-            fav_price = max(lo, tp) if lo <= tp else lo
+            fav_price = max(ask_lo, tp) if ask_lo <= tp else ask_lo
             if fav_price < entry:
                 max_fav_pips = max(max_fav_pips, (entry - fav_price) / pip_size)
-            if hi > entry:
-                max_adv_pips = max(max_adv_pips, (hi - entry) / pip_size)
-            if lo <= tp:
+            if ask_hi > entry:
+                max_adv_pips = max(max_adv_pips, (ask_hi - entry) / pip_size)
+            if ask_lo <= tp:
                 outcome = "TP_HIT"
                 if be_outcome == "OPEN":
                     be_outcome = "TP_HIT"
                 break
-            if risk_dist > 0 and lo <= be_1r:
+            if risk_dist > 0 and ask_lo <= be_1r:
                 hit_1r = True
 
     return outcome, be_outcome, hit_1r, max_fav_pips, max_adv_pips
@@ -341,6 +350,7 @@ def _evaluate_open_signals(
         be_1r = (entry + risk_dist) if direction == "BUY" else (entry - risk_dist)
         is_fx = sig.get("symbol", "XAU/USD") == "EUR/USD" or int(sig.get("decimals", 2)) >= 4
         pip_size = 0.0001 if is_fx else 1.0
+        sig_spread_pips = float(sig.get("spread_pips") or 0.0)
 
         max_fav_pips = float(sig.get("max_profit_pips") or 0.0)
         max_adv_pips = float(sig.get("max_dd_pips") or 0.0)
@@ -358,6 +368,7 @@ def _evaluate_open_signals(
             initial_outcome=prev_auto,
             max_fav_pips=max_fav_pips,
             max_adv_pips=max_adv_pips,
+            spread_pips=sig_spread_pips,
         )
 
         risk_pips = risk_dist / pip_size if risk_dist > 0 else 0.0
@@ -421,6 +432,10 @@ def export_dashboard_snapshot(
     signals: List[dict] = history.get("signals", [])
     existing_ids = {s.get("id") for s in signals}
 
+    risk = risk_info or {}
+    is_fx_sym = symbol == "EUR/USD" or price_decimals >= 4
+    live_spread_pips = risk.get("spread") if (is_fx_sym and risk.get("spread") is not None) else price.get("spread_pips")
+
     for sig in (emitted_signals or []):
         sig_id = _make_signal_id(sig, ts_utc_iso)
         if sig_id in existing_ids:
@@ -430,7 +445,7 @@ def export_dashboard_snapshot(
         ][:4]
         dec = int(getattr(sig, "decimals", price_decimals))
         sig_sym = getattr(sig, "symbol", symbol)
-        entry = {
+        entry_rec = {
             "id": sig_id,
             "symbol": sig_sym,
             "decimals": dec,
@@ -450,14 +465,17 @@ def export_dashboard_snapshot(
             "reasons": passed_reasons,
             "auto_outcome": "OPEN",
         }
-        signals.insert(0, entry)
+        if sig_sym == "EUR/USD" or dec >= 4:
+            entry_rec["commission_pips"] = EURUSD_COMMISSION_PIPS
+            if live_spread_pips is not None:
+                entry_rec["spread_pips"] = round(float(live_spread_pips), 2)
+        signals.insert(0, entry_rec)
         existing_ids.add(sig_id)
 
     lifecycle_events = _evaluate_open_signals(signals, df5m, active_symbol=symbol)
     signals = signals[:MAX_SIGNALS_KEEP]
 
     news = news_items if news_items is not None else _fetch_economic_news(history.get("news"))
-    risk = risk_info or {}
 
     market_snapshot = {
         "symbol": symbol,
@@ -470,7 +488,9 @@ def export_dashboard_snapshot(
         "spread_warning": risk.get("spread_warning", ""),
         "news_warning": risk.get("news_warning", ""),
         "change_24h": price.get("change_24h", 0.0),
-        "source": price.get("source", "OANDA:XAUUSD"),
+        "source": price.get("source", EURUSD_SYMBOL if is_fx_sym else "OANDA:XAUUSD"),
+        "broker": EURUSD_BROKER_NAME if is_fx_sym else "OANDA",
+        "commission_pips": EURUSD_COMMISSION_PIPS if is_fx_sym else 0.0,
         "htf_bias": htf_bias,
         "htf_text": htf_text,
         "reason_1h": reason_1h,

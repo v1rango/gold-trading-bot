@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import pandas as pd
 
+from config import EURUSD_COMMISSION_PIPS, EURUSD_PIP
 from data.eurusd import (
     get_eurusd_15m,
     get_eurusd_1h,
@@ -25,13 +26,15 @@ def main() -> None:
     parser.add_argument("--symbol", type=str, default="EURUSD", choices=["EURUSD", "XAUUSD"], help="Instrument to backtest (default EURUSD)")
     parser.add_argument("--csv", type=str, default="", help="Optional CSV with timestamp,open,high,low,close[,volume]")
     parser.add_argument("--bars", type=int, default=5000, help="Bars to fetch from TradingView when --csv is omitted")
-    parser.add_argument("--spread", type=float, default=None, help="Assumed cost in price units (default 0.00010 for EURUSD, 0.40 for XAUUSD)")
+    parser.add_argument("--spread", type=float, default=None, help="Assumed raw spread in price units (default 0.00002 for Trendo EURUSD, 0.40 for XAUUSD)")
+    parser.add_argument("--commission", type=float, default=None, help="Round-turn commission in price units (default 0.00006 = $6/lot for Trendo EURUSD, 0 for XAUUSD)")
     parser.add_argument("--be-at-1r", action="store_true", help="Simulate moving SL to breakeven at +1R")
     parser.add_argument("--all-hours", action="store_true", help="Test 24h instead of session window")
     args = parser.parse_args()
 
     is_fx = args.symbol.upper() == "EURUSD"
-    spread = args.spread if args.spread is not None else (0.00010 if is_fx else 0.40)
+    spread = args.spread if args.spread is not None else (0.2 * EURUSD_PIP if is_fx else 0.40)
+    commission = args.commission if args.commission is not None else (EURUSD_COMMISSION_PIPS * EURUSD_PIP if is_fx else 0.0)
     hours_tehran = None if (args.all_hours or is_fx) else (10, 24)
     hours_utc = None if args.all_hours else ((7, 16) if is_fx else None)
     flat_utc = 19 if is_fx else None
@@ -46,6 +49,7 @@ def main() -> None:
             active_hours_tehran=hours_tehran,
             active_hours_utc=hours_utc,
             spread_points=spread,
+            commission_points=commission,
             move_to_be_at_1r=args.be_at_1r,
             symbol=args.symbol,
             flat_hour_utc=flat_utc,
@@ -73,6 +77,7 @@ def main() -> None:
             active_hours_tehran=hours_tehran,
             active_hours_utc=hours_utc,
             spread_points=spread,
+            commission_points=commission,
             move_to_be_at_1r=args.be_at_1r,
             symbol=args.symbol,
             flat_hour_utc=flat_utc,

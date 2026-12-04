@@ -1744,6 +1744,149 @@ def test_legacy_last_sleep_date_does_not_block_and_weekly_cron_dedup(monkeypatch
     assert len(sent) == count_after_first + 1
 
 
+def test_trendo_ecn_bid_ask_breakout_window_and_freshness():
+    from data import eurusd as eurusd_data
+    from strategies.eurusd_engine import _check_session_breakout, scan_eurusd_engines
+
+    assert eurusd_data.EURUSD_TV_SYMBOLS[:2] == ("PEPPERSTONE:EURUSD", "ICMARKETS:EURUSD")
+    assert config.EURUSD_MAX_SPREAD_PIPS == 1.5
+    assert config.EURUSD_COMMISSION_PIPS == 0.6
+
+    df1h = _make_eurusd_indicator_df(220, "1h", bullish=True, start_utc="2026-11-15 00:00:00")
+    df15 = _make_eurusd_indicator_df(60, "15min", bullish=True, start_utc="2026-11-25 12:00:00")
+
+    # 30m Asian breakout at 07:00 UTC executes BUY on Ask price (bid/ask spread modeled)
+    idx30 = pd.date_range("2026-11-25 14:00:00", periods=37, freq="30min")
+    df30 = pd.DataFrame(index=idx30)
+    df30["open"] = 1.09100
+    df30["high"] = 1.09200
+    df30["low"] = 1.09000
+    df30["close"] = 1.09120
+    df30["vwap"] = 1.09150
+    df30["atr"] = 0.00060
+    df30["adx"] = 23.0
+    df30.iloc[-2, df30.columns.get_loc("open")] = 1.09180
+    df30.iloc[-2, df30.columns.get_loc("close")] = 1.09230
+    df30.iloc[-2, df30.columns.get_loc("high")] = 1.09240
+
+    # Stale 5m bar (15m older than 11m max_age from bar open) must NOT emit a delayed 5M signal
+    df5_stale = _make_eurusd_indicator_df(220, "5min", bullish=True, start_utc="2026-11-25 13:05:00")
+    df5_stale.iloc[-3, df5_stale.columns.get_loc("osc_k")] = 38.0
+    df5_stale.iloc[-3, df5_stale.columns.get_loc("osc_d")] = 42.0
+    df5_stale.iloc[-2, df5_stale.columns.get_loc("low")] = 1.09210
+    df5_stale.iloc[-2, df5_stale.columns.get_loc("open")] = 1.09215
+    df5_stale.iloc[-2, df5_stale.columns.get_loc("close")] = 1.09245
+    df5_stale.iloc[-2, df5_stale.columns.get_loc("osc_k")] = 46.0
+    df5_stale.iloc[-2, df5_stale.columns.get_loc("osc_d")] = 41.0
+
+    now_eval = datetime(2026, 11, 26, 7, 32, tzinfo=timezone.utc)
+    cands, _, _ = scan_eurusd_engines(
+        df1h, df30, df15, df5_stale,
+        live_price=1.09240,
+        now_utc=now_eval,
+        bid_price=1.09239,
+        ask_price=1.09243,
+    )
+    names = [c.strategy_name for c in cands]
+    assert "شکست رنج آسیا (30M)" in names
+    assert "پولبک روند + VWAP (5M)" not in names
+    sig30 = next(c for c in cands if c.strategy_name == "شکست رنج آسیا (30M)")
+    assert sig30.entry == 1.09243  # BUY filled on Ask
+
+    # Late afternoon Asian breakout (14:00 UTC) must be ignored by 07-11 UTC cutoff
+    idx30_late = pd.date_range("2026-11-25 21:00:00", periods=37, freq="30min")
+    df30_late = df30.copy()
+    df30_late.index = idx30_late
+    df1h_late = _make_eurusd_indicator_df(220, "1h", bullish=True, start_utc="2026-11-15 07:00:00")
+    assert (
+        _check_session_breakout(
+            df30_late, df1h_late, 1.09240, 30, "30M", "شکست رنج آسیا (30M)", 8.0, False, 55.0,
+            now_utc=datetime(2026, 11, 26, 15, 2, tzinfo=timezone.utc),
+        )
+        is None
+    )
+
+
+def test_trendo_portfolio_guard_backtester_and_commission():
+    from strategies.backtester import _simulate_trade_exit
+    from strategies.eurusd_engine import assess_eurusd_portfolio_guard
+    from strategies.weekly_report import compute_weekly_stats
+
+    now_utc = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    open_and_losing = [
+        {
+            "symbol": "EUR/USD",
+            "timestamp_utc": "2026-12-03T08:00:00Z",
+            "direction": "SELL",
+            "entry": 1.08500,
+            "stop_loss": 1.08600,
+            "take_profit": 1.08350,
+            "rr_ratio": 1.5,
+            "commission_pips": 0.6,
+            "auto_outcome": "SL_HIT",
+        },
+        {
+            "symbol": "EUR/USD",
+            "timestamp_utc": "2026-12-03T09:00:00Z",
+            "direction": "SELL",
+            "entry": 1.08400,
+            "stop_loss": 1.08500,
+            "take_profit": 1.08250,
+            "rr_ratio": 1.5,
+            "commission_pips": 0.6,
+            "auto_outcome": "SL_HIT",
+        },
+        {
+            "symbol": "EUR/USD",
+            "timestamp_utc": "2026-12-03T11:30:00Z",
+            "direction": "SELL",
+            "entry": 1.08200,
+            "stop_loss": 1.08260,
+            "take_profit": 1.08110,
+            "rr_ratio": 1.5,
+            "commission_pips": 0.6,
+            "auto_outcome": "OPEN",
+        },
+    ]
+    guard = assess_eurusd_portfolio_guard(open_and_losing, now_utc=now_utc)
+    assert "SELL" in guard["blocked_directions"]
+    assert "BUY" not in guard["blocked_directions"]
+    assert guard["daily_loss_blocked"] is True
+    assert guard["daily_net_r"] < -2.0
+
+    # Weekly stats with explicit Trendo $6/lot (0.6 pip) commission
+    w_stats = compute_weekly_stats(
+        open_and_losing[:2],
+        symbol="EUR/USD",
+        now_utc=now_utc,
+        commission_pips=0.6,
+    )
+    lots = {r["lot"]: r for r in w_stats["lot_breakdown"]}
+    assert lots[0.01]["commission_usd"] == 0.12  # 2 trades * $0.06
+    assert lots[0.01]["net_usd"] == -2.12
+
+    # Full-spread Bid/Ask replay: SELL hits SL when bar high + spread >= SL
+    sig_sell = TradingSignal(
+        direction="SELL",
+        entry=1.09000,
+        stop_loss=1.09100,
+        take_profit=1.08850,
+        rr_ratio=1.5,
+        win_probability=58.0,
+        symbol="EUR/USD",
+        decimals=5,
+    )
+    fut = pd.DataFrame(
+        {"open": [1.09020], "high": [1.09095], "low": [1.08980], "close": [1.09040]},
+        index=pd.DatetimeIndex(["2026-12-03 10:05:00"]),
+    )
+    # Bid high is 1.09095 (< 1.09100), but Ask high with 1.0 pip spread is 1.09105 >= 1.09100 -> SL!
+    ex_px, _, out = _simulate_trade_exit(sig_sell, fut, spread_points=0.00010, commission_points=0.00006)
+    assert out == "SL"
+    assert ex_px == 1.09100
+
+
+
 
 
 

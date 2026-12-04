@@ -9,6 +9,7 @@ from typing import Optional
 from config import (
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
+    EURUSD_DAILY_MAX_LOSS_R,
     EURUSD_DECIMALS,
     EURUSD_MAX_SPREAD_PIPS,
     EURUSD_NEWS_AFTER_MIN,
@@ -29,6 +30,7 @@ from data.gold import (
 )
 from strategies.backtester import resample_ohlcv
 from strategies.eurusd_engine import (
+    assess_eurusd_portfolio_guard,
     can_send_eurusd_signal,
     get_eurusd_htf_bias,
     record_eurusd_signal,
@@ -43,7 +45,12 @@ from bot.telegram_bot import TelegramBot
 from bot.formatter import (
     format_signal, format_manual_status, format_lifecycle_event,
 )
-from data.dashboard_export import export_dashboard_snapshot, get_economic_calendar
+from data.dashboard_export import (
+    _evaluate_open_signals,
+    _load_history,
+    export_dashboard_snapshot,
+    get_economic_calendar,
+)
 
 logger = logging.getLogger("scanner")
 _STATE_LOCK = threading.Lock()
@@ -216,12 +223,36 @@ def run_eurusd_scan(
         logger.info(f"EUR/USD scan blocked by risk guard: {risk_info['block_reason']}")
     else:
         candidates, htf_text, reason = scan_eurusd_engines(
-            df1h, df30m, df15m, df5m, live_price=price["price"], now_utc=now_utc,
+            df1h,
+            df30m,
+            df15m,
+            df5m,
+            live_price=price["price"],
+            now_utc=now_utc,
+            bid_price=price.get("bid"),
+            ask_price=price.get("ask"),
         )
 
     with _STATE_LOCK:
         if state is None:
             state = load_state(EURUSD_STATE_FILE)
+
+        blocked_dirs = set()
+        try:
+            hist_signals = [dict(s) for s in (_load_history().get("signals") or [])]
+            if hist_signals and df5m is not None and not df5m.empty:
+                _evaluate_open_signals(hist_signals, df5m, active_symbol="EUR/USD")
+            guard = assess_eurusd_portfolio_guard(hist_signals, now_utc=now_utc)
+            blocked_dirs = set(guard.get("blocked_directions") or set())
+            if not is_manual and guard.get("daily_loss_blocked"):
+                candidates = []
+                reason = (
+                    f"سقف ضرر روزانه ({guard['daily_net_r']:+.2f}R <= -{EURUSD_DAILY_MAX_LOSS_R:.1f}R) "
+                    "فعال شد — ورود جدید تا سشن بعد متوقف است"
+                )
+                logger.info(f"EUR/USD daily loss guard active: {guard['daily_net_r']}R")
+        except Exception as e:
+            logger.warning(f"EUR/USD portfolio guard check warning (non-fatal): {e}")
 
         sent_any = False
         emitted_signals = []
@@ -236,7 +267,11 @@ def run_eurusd_scan(
                 allowed = not same_bar_dup
                 skip_msg = "قبلاً در این کندل/سشن ثبت شده است" if same_bar_dup else ""
             else:
-                allowed, skip_msg = can_send_eurusd_signal(sig, state, now_utc=now_utc)
+                if sig.direction in blocked_dirs:
+                    allowed = False
+                    skip_msg = f"معامله باز هم‌جهت ({sig.direction}) در حال حاضر فعال است"
+                else:
+                    allowed, skip_msg = can_send_eurusd_signal(sig, state, now_utc=now_utc)
 
             if not allowed:
                 if is_manual:
@@ -259,6 +294,7 @@ def run_eurusd_scan(
                 state["last_signal_num"] = next_num
                 record_eurusd_signal(sig, state, now_utc=now_utc)
                 emitted_signals.append(sig)
+                blocked_dirs.add(sig.direction)
                 sent_any = True
                 if is_manual:
                     break
@@ -300,7 +336,7 @@ def run_eurusd_scan(
             htf_bias=htf_text,
             symbol="EUR/USD",
             decimals=EURUSD_DECIMALS,
-            engine_note="در حال رصد ۲ موتور EUR/USD (30M شکست رنج آسیا + 5M پولبک VWAP) — فعلاً ستاپ باکیفیت آماده نیست.",
+            engine_note="در حال رصد ۲ موتور EUR/USD (30M شکست رنج آسیا 07-11 UTC + 5M پولبک VWAP) | تنظیم ترندو ECN",
         )
         bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
         logger.info("Manual EUR/USD scan status sent to Telegram.")

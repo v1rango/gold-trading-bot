@@ -54,20 +54,27 @@ ENABLE_GOLD_SIGNALS = os.getenv("ENABLE_GOLD_SIGNALS", "false").strip().lower() 
     "1", "true", "yes", "on"
 )
 
-# ===== EUR/USD =====
-EURUSD_SYMBOL = "OANDA:EURUSD"
-ENABLE_EURUSD_SIGNALS = os.getenv("ENABLE_EURUSD_SIGNALS", "true").strip().lower() in (
+# ===== EUR/USD (Trendo ECN calibrated) =====
+EURUSD_BROKER_NAME         = "Trendo ECN"
+EURUSD_SYMBOL              = "PEPPERSTONE:EURUSD"
+ENABLE_EURUSD_SIGNALS      = os.getenv("ENABLE_EURUSD_SIGNALS", "true").strip().lower() in (
     "1", "true", "yes", "on"
 )
-EURUSD_PIP               = 0.0001
-EURUSD_DECIMALS          = 5
-EURUSD_UTC_START_HOUR    = 7     # 07:00 UTC (London Open)
-EURUSD_UTC_END_HOUR      = 16    # Last entry before 16:00 UTC (NY morning/overlap)
-EURUSD_DEDUP_MINUTES     = 30    # Min gap between same-direction EUR/USD signals
-EURUSD_MAX_SPREAD_PIPS   = 2.5   # Block entries when spread > 2.5 pips (OANDA retail normal ~1.4-1.8)
-EURUSD_NEWS_BEFORE_MIN   = 30    # Block entries 30m before High-impact EUR/USD news
-EURUSD_NEWS_AFTER_MIN    = 30    # Block entries 30m after High-impact EUR/USD news
-EURUSD_STATE_FILE        = "state_eurusd.json"
+EURUSD_PIP                 = 0.0001
+EURUSD_DECIMALS            = 5
+EURUSD_UTC_START_HOUR      = 7     # 07:00 UTC (London Open)
+EURUSD_UTC_END_HOUR        = 16    # Last entry before 16:00 UTC (NY morning/overlap)
+EURUSD_BREAKOUT_END_HOUR   = 11    # 30M Asian Breakout restricted to 07:00-11:00 UTC
+EURUSD_DEDUP_MINUTES       = 45    # Min gap between same-direction EUR/USD signals (stops wave stacking)
+EURUSD_MAX_SPREAD_PIPS     = 1.5   # Block entries when raw spread > 1.5 pips (Trendo ECN normal 0.0-0.3)
+EURUSD_COMMISSION_USD_LOT  = 6.0   # Trendo ECN commission: $6.00 round-turn per 1.00 lot ($0.06 per 0.01 lot)
+EURUSD_COMMISSION_PIPS     = 0.6   # 0.6 pips round-turn commission equivalent on EUR/USD
+EURUSD_STOP_LEVEL_PIPS     = 1.0   # Trendo minimum SL/TP distance (0.0001)
+EURUSD_DAILY_MAX_LOSS_R    = 2.0   # Stop new auto entries for the day after -2.0R net realized loss
+EURUSD_MAX_SAME_DIR_OPEN   = 1     # Max concurrent open EUR/USD positions per direction
+EURUSD_NEWS_BEFORE_MIN     = 30    # Block entries 30m before High-impact EUR/USD news
+EURUSD_NEWS_AFTER_MIN      = 30    # Block entries 30m after High-impact EUR/USD news
+EURUSD_STATE_FILE          = "state_eurusd.json"
 
 # ===== Timezone =====
 TIMEZONE = pytz.timezone("Asia/Tehran")

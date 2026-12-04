@@ -1,7 +1,7 @@
 """
-Real-time EUR/USD data fetcher.
-Primary:  TradingView WebSocket (OANDA:EURUSD, fallback FX:EURUSD / FOREXCOM:EURUSD)
-          -> Zero delay, exact Spot EUR/USD OHLCV candles with tick volume.
+Real-time EUR/USD data fetcher calibrated to Trendo ECN (raw spread + $6/lot).
+Primary:  TradingView WebSocket (PEPPERSTONE:EURUSD, ICMARKETS:EURUSD, fallback FX:EURUSD / OANDA:EURUSD)
+          -> Zero delay, ECN Spot EUR/USD OHLCV candles with tick volume matching Trendo prices.
 Fallback: Swissquote live BBO feed, TradingView Forex Scanner API, InstaForex.
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ import pandas as pd
 import requests
 import websocket
 
-from config import EURUSD_DECIMALS
+from config import EURUSD_DECIMALS, EURUSD_PIP
 from data.gold import (
     TV_INTERVAL_MAP,
     TV_ORIGIN,
@@ -26,7 +26,7 @@ from data.gold import (
 
 logger = logging.getLogger(__name__)
 
-EURUSD_TV_SYMBOLS = ("OANDA:EURUSD", "FX:EURUSD", "FOREXCOM:EURUSD")
+EURUSD_TV_SYMBOLS = ("PEPPERSTONE:EURUSD", "ICMARKETS:EURUSD", "FX:EURUSD", "OANDA:EURUSD")
 EURUSD_SWISSQUOTE_URL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/EUR/USD"
 EURUSD_TV_SCANNER_URL = "https://scanner.tradingview.com/forex/scan"
 EURUSD_INSTAFOREX_URL = "https://quotes.instaforex.com/api/quotesTick?m=json&q=eurusd"
@@ -151,17 +151,18 @@ def get_eurusd_5m(limit: int = 400) -> pd.DataFrame:
 
 
 def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
-    """Fetch real-time Spot EUR/USD quote from TradingView WebSocket."""
+    """Fetch real-time Spot EUR/USD ECN quote from TradingView WebSocket."""
     ws = None
     try:
         ws = websocket.create_connection(TV_WS_URL, origin=TV_ORIGIN, timeout=8)
         qs = _rand_id("qs")
         _tv_send(ws, "set_auth_token", ["unauthorized_user_token"])
         _tv_send(ws, "quote_create_session", [qs])
-        _tv_send(ws, "quote_add_symbols", [qs, "OANDA:EURUSD", "FX:EURUSD"])
+        _tv_send(ws, "quote_add_symbols", [qs, *EURUSD_TV_SYMBOLS])
 
         quotes: Dict[str, dict] = {}
-        for _ in range(20):
+        primary = EURUSD_TV_SYMBOLS[0]
+        for _ in range(25):
             raw = ws.recv()
             if "~h~" in raw:
                 ws.send(raw)
@@ -172,20 +173,33 @@ def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
                     vals = obj["p"][1].get("v", {})
                     if sym:
                         quotes.setdefault(sym, {}).update(vals)
-            if "lp" in quotes.get("OANDA:EURUSD", {}) and "chp" in quotes.get("OANDA:EURUSD", {}):
+            pq = quotes.get(primary, {})
+            if "lp" in pq and ("chp" in pq or "prev_close_price" in pq):
                 break
 
-        q = quotes.get("OANDA:EURUSD") or quotes.get("FX:EURUSD")
-        if q and q.get("lp"):
-            price = float(q["lp"])
-            chp = float(q.get("chp", 0.0))
-            return {
-                "price": round(price, EURUSD_DECIMALS),
-                "change_24h": round(chp, 2),
-                "bid": round(float(q.get("bid", price)), EURUSD_DECIMALS),
-                "ask": round(float(q.get("ask", price)), EURUSD_DECIMALS),
-                "source": q.get("original_name", "OANDA:EURUSD"),
-            }
+        for sym in EURUSD_TV_SYMBOLS:
+            q = quotes.get(sym)
+            if q and q.get("lp"):
+                price = float(q["lp"])
+                prev_close = q.get("prev_close_price")
+                if q.get("chp") is not None:
+                    chp = float(q["chp"])
+                elif prev_close:
+                    chp = ((price / float(prev_close)) - 1.0) * 100.0
+                else:
+                    chp = 0.0
+                bid = float(q.get("bid") or price)
+                ask = float(q.get("ask") or price)
+                if ask < bid:
+                    bid, ask = ask, bid
+                return {
+                    "price": round(price, EURUSD_DECIMALS),
+                    "change_24h": round(chp, 2),
+                    "bid": round(bid, EURUSD_DECIMALS),
+                    "ask": round(ask, EURUSD_DECIMALS),
+                    "spread_pips": round(max(0.0, ask - bid) / EURUSD_PIP, 2),
+                    "source": q.get("original_name", sym),
+                }
     except Exception as e:
         logger.warning(f"TV WS EUR/USD quote failed: {e}")
     finally:
@@ -219,22 +233,24 @@ def _get_eurusd_swissquote_quote() -> Optional[Dict]:
 
 
 def _get_eurusd_tv_scanner_quote() -> Optional[Dict]:
-    """Fallback: TradingView HTTP Forex Scanner quote for OANDA:EURUSD."""
+    """Fallback: TradingView HTTP Forex Scanner quote for ECN EUR/USD."""
     try:
         r = requests.post(
             EURUSD_TV_SCANNER_URL,
-            json={"symbols": {"tickers": ["OANDA:EURUSD", "FX:EURUSD"]}, "columns": ["close", "change"]},
+            json={"symbols": {"tickers": list(EURUSD_TV_SYMBOLS)}, "columns": ["close", "change"]},
             timeout=5,
         )
         r.raise_for_status()
         rows = r.json().get("data", [])
-        if rows:
-            d = rows[0]["d"]
-            return {
-                "price": round(float(d[0]), EURUSD_DECIMALS),
-                "change_24h": round(float(d[1] or 0.0), 2),
-                "source": rows[0]["s"],
-            }
+        by_sym = {row.get("s"): row.get("d") for row in rows if row.get("s") and row.get("d")}
+        for sym in EURUSD_TV_SYMBOLS:
+            d = by_sym.get(sym)
+            if d:
+                return {
+                    "price": round(float(d[0]), EURUSD_DECIMALS),
+                    "change_24h": round(float(d[1] or 0.0), 2),
+                    "source": sym,
+                }
     except Exception as e:
         logger.warning(f"TV Forex Scanner EUR/USD quote failed: {e}")
     return None
