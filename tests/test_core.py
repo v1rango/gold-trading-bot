@@ -419,6 +419,7 @@ def test_scan_once_wakeup_disabled_and_sleep_dedup(monkeypatch, tmp_path):
 
     monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", True)
     monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "ENABLE_GBPUSD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "load_state", _load)
     monkeypatch.setattr(scan_once, "save_state", _save)
     monkeypatch.setattr(scan_runner, "load_state", _load)
@@ -483,6 +484,7 @@ def test_scan_once_cli_wakeup_and_sleep_write_github_output_and_dedup(monkeypatc
     monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
     monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", True)
     monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "ENABLE_GBPUSD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "validate_telegram_config", lambda: ("999:TEST_TOKEN", ["111"]))
     monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
     monkeypatch.setattr(scan_once, "save_state", lambda st, path=None: save_state(st, str(state_path)))
@@ -1241,6 +1243,7 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     hist_path.write_text(json.dumps({"signals": signals, "news": []}), encoding="utf-8")
 
     monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_GBPUSD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
     monkeypatch.setattr(scan_once, "save_state", lambda st, path=None: save_state(st, str(state_path)))
@@ -1696,6 +1699,7 @@ def test_legacy_last_sleep_date_does_not_block_and_weekly_cron_dedup(monkeypatch
     hist_path.write_text(json.dumps({"signals": [], "news": []}), encoding="utf-8")
 
     monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_GBPUSD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", False)
     monkeypatch.setattr(scan_once, "validate_telegram_config", lambda: ("999:TEST_TOKEN", ["111"]))
     monkeypatch.setattr(scan_once, "load_state", lambda path=None: load_state(str(state_path)))
@@ -1884,6 +1888,217 @@ def test_trendo_portfolio_guard_backtester_and_commission():
     ex_px, _, out = _simulate_trade_exit(sig_sell, fut, spread_points=0.00010, commission_points=0.00006)
     assert out == "SL"
     assert ex_px == 1.09100
+
+
+def _make_gbpusd_squeeze_2h_df(direction: str = "BUY") -> pd.DataFrame:
+    """Build synthetic 2H GBP/USD OHLCV ending on a compressed breakout bar (iloc[-2])."""
+    n = 225
+    # End forming bar at Thu 2026-12-03 12:00 UTC -> closed bar iloc[-2] at 10:00 UTC (t_eval=12:00 UTC)
+    idx = pd.date_range(end="2026-12-03 12:00:00", periods=n, freq="2h")
+    rows = []
+    base = 1.26000 if direction == "BUY" else 1.28000
+    for i in range(n):
+        if i < n - 30:
+            # First establish higher/lower slope for EMA50 vs EMA200 with normal range
+            drift = (i * 0.00015) if direction == "BUY" else (-i * 0.00015)
+            c = base + drift
+            o = c - (0.0004 if direction == "BUY" else -0.0004)
+            h = max(o, c) + 0.0022
+            l = min(o, c) - 0.0022
+        elif i < n - 2:
+            # 28-bar tight compression zone (narrow BB width < q25 & inside KC)
+            anchor = rows[-1][3]
+            step = (0.00001 if i % 2 == 0 else -0.00001)
+            c = anchor + step
+            o = c - step
+            h = max(o, c) + 0.00025
+            l = min(o, c) - 0.00025
+        elif i == n - 2:
+            # Closed breakout bar iloc[-2]
+            anchor = rows[-1][3]
+            if direction == "BUY":
+                o = anchor
+                c = anchor + 0.0020
+                h = c + 0.0002
+                l = o - 0.0001
+            else:
+                o = anchor
+                c = anchor - 0.0020
+                h = o + 0.0001
+                l = c - 0.0002
+        else:
+            # Forming bar iloc[-1]
+            c = rows[-1][3]
+            o = c
+            h = c + 0.0001
+            l = c - 0.0001
+        rows.append((o, h, l, c, 100.0))
+
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close", "volume"], index=idx)
+
+
+def test_gbpusd_squeeze_engine_buy_sell_and_sl_cap():
+    from strategies.gbpusd_engine import scan_gbpusd_squeeze_engine
+
+    df_buy = _make_gbpusd_squeeze_2h_df("BUY")
+    now_buy = (df_buy.index[-2] + pd.Timedelta(hours=2, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
+    close_buy = float(df_buy.iloc[-2]["close"])
+    sigs_buy, _, reason_buy = scan_gbpusd_squeeze_engine(
+        df_buy,
+        live_price=close_buy,
+        now_utc=now_buy,
+        bid_price=close_buy - 0.00002,
+        ask_price=close_buy + 0.00002,
+    )
+    assert len(sigs_buy) == 1, f"Expected BUY signal, got none ({reason_buy})"
+    sb = sigs_buy[0]
+    assert sb.symbol == "GBP/USD"
+    assert sb.strategy_name == config.GBPUSD_STRATEGY_NAME
+    assert sb.direction == "BUY"
+    assert sb.entry == pytest.approx(close_buy + 0.00002, abs=1e-6)
+    assert sb.rr_ratio == 1.6
+    sl_pips_b = (sb.entry - sb.stop_loss) / config.GBPUSD_PIP
+    assert 10.0 - 1e-6 <= sl_pips_b <= 18.0 + 1e-6
+
+    df_sell = _make_gbpusd_squeeze_2h_df("SELL")
+    now_sell = (df_sell.index[-2] + pd.Timedelta(hours=2, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
+    close_sell = float(df_sell.iloc[-2]["close"])
+    sigs_sell, _, reason_sell = scan_gbpusd_squeeze_engine(
+        df_sell,
+        live_price=close_sell,
+        now_utc=now_sell,
+        bid_price=close_sell - 0.00002,
+        ask_price=close_sell + 0.00002,
+    )
+    assert len(sigs_sell) == 1, f"Expected SELL signal, got none ({reason_sell})"
+    ss = sigs_sell[0]
+    assert ss.direction == "SELL"
+    assert ss.entry == pytest.approx(close_sell - 0.00002, abs=1e-6)
+    sl_pips_s = (ss.stop_loss - ss.entry) / config.GBPUSD_PIP
+    assert 10.0 - 1e-6 <= sl_pips_s <= 18.0 + 1e-6
+
+
+def test_gbpusd_formatter_header_and_lifecycle():
+    from bot.formatter import format_lifecycle_event, format_signal
+
+    sig = TradingSignal(
+        direction="BUY",
+        entry=1.29000,
+        stop_loss=1.28850,
+        take_profit=1.29240,
+        rr_ratio=1.6,
+        win_probability=52.0,
+        strategy_name=config.GBPUSD_STRATEGY_NAME,
+        timeframe="2H",
+        symbol="GBP/USD",
+        decimals=5,
+        signal_num=1,
+    )
+    msg = format_signal(sig, {"price": 1.29000})
+    assert msg.startswith("سیگنال جدید(استراتژی زن خیانتکار)")
+    assert "GBP/USD" in msg
+
+    tp_ev = {"type": "TP_HIT", "signal": {"symbol": "GBP/USD", "signal_num": 1, "direction": "BUY"}}
+    ev_msg = format_lifecycle_event(tp_ev)
+    assert "GBP/USD (استراتژی زن خیانتکار)" in ev_msg
+    assert "تارگت خوردیم" in ev_msg
+
+
+def test_gbpusd_isolation_history_reports_and_scan_runner(monkeypatch, tmp_path):
+    from bot.formatter import format_sleep_message, format_weekly_report
+    from strategies.weekly_report import generate_live_daily_stats, generate_live_weekly_stats
+
+    gbp_state_path = tmp_path / "state_gbpusd.json"
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+
+    eur_existing_sig = {
+        "id": "eur_keep_1",
+        "symbol": "EUR/USD",
+        "signal_num": 5,
+        "timestamp_utc": "2026-12-03T10:00:00Z",
+        "direction": "BUY",
+        "entry": 1.09000,
+        "stop_loss": 1.08900,
+        "take_profit": 1.09150,
+        "rr_ratio": 1.5,
+        "auto_outcome": "TP_HIT",
+        "be_outcome": "TP_HIT",
+    }
+    eur_market = {"symbol": "EUR/USD", "price": 1.09123, "decimals": 5}
+    hist_path.write_text(
+        json.dumps({"signals": [eur_existing_sig], "market": eur_market, "news": []}),
+        encoding="utf-8",
+    )
+
+    df2h = _make_gbpusd_squeeze_2h_df("BUY")
+    close_px = float(df2h.iloc[-2]["close"])
+    now_utc = (df2h.index[-2] + pd.Timedelta(hours=2, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
+
+    monkeypatch.setattr(scan_runner, "ENABLE_GBPUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_runner, "GBPUSD_STATE_FILE", str(gbp_state_path))
+    monkeypatch.setattr(scan_runner, "get_gbpusd_2h", lambda: df2h)
+    monkeypatch.setattr(scan_runner, "get_gbpusd_5m", lambda limit=1500: pd.DataFrame())
+    monkeypatch.setattr(
+        scan_runner,
+        "get_gbpusd_price",
+        lambda: {"price": close_px, "bid": close_px - 0.00002, "ask": close_px + 0.00002, "spread_pips": 0.4},
+    )
+    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+
+    sent_msgs = []
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    bot.get_scan_inline_keyboard.return_value = {}
+    bot.send_message.side_effect = lambda text, **kw: sent_msgs.append(text) or True
+
+    scan_runner.run_gbpusd_scan(bot, is_manual=False, now=now_utc)
+    assert len(sent_msgs) == 1
+    assert sent_msgs[0].startswith("سیگنال جدید(استراتژی زن خیانتکار)")
+
+    saved_hist = json.loads(hist_path.read_text(encoding="utf-8"))
+    # Primary EUR/USD signals and market remain completely untouched
+    assert len(saved_hist["signals"]) == 1
+    assert saved_hist["signals"][0]["id"] == "eur_keep_1"
+    assert saved_hist["market"]["symbol"] == "EUR/USD"
+    # GBP/USD recorded separately in gbpusd_signals & gbpusd_market
+    assert len(saved_hist["gbpusd_signals"]) == 1
+    assert saved_hist["gbpusd_signals"][0]["symbol"] == "GBP/USD"
+    assert saved_hist["gbpusd_market"]["symbol"] == "GBP/USD"
+
+    # Dedicated daily & weekly stats remain separated
+    saved_hist["gbpusd_signals"][0]["auto_outcome"] = "TP_HIT"
+    saved_hist["gbpusd_signals"][0]["be_outcome"] = "TP_HIT"
+    saved_hist["gbpusd_signals"][0]["timestamp_utc"] = "2026-12-03T12:00:00Z"
+    hist_path.write_text(json.dumps(saved_hist), encoding="utf-8")
+
+    dec4_0005 = config.TIMEZONE.localize(datetime(2026, 12, 4, 0, 5))
+    eur_daily = generate_live_daily_stats(symbol="EUR/USD", now=dec4_0005)
+    gbp_daily = generate_live_daily_stats(symbol="GBP/USD", now=dec4_0005)
+    assert eur_daily["total"] == 1
+    assert gbp_daily["total"] == 1
+
+    sleep_txt = format_sleep_message(
+        {"price": 1.09123},
+        symbol="EUR/USD",
+        decimals=5,
+        stats=eur_daily,
+        extra_sections=[(f"{config.GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_daily)],
+    )
+    assert "EUR/USD" in sleep_txt
+    assert f"🧩 بخش مجزا: {config.GBPUSD_STRATEGY_NAME} (GBP/USD)" in sleep_txt
+
+    fri_utc = datetime(2026, 12, 4, 19, 0, tzinfo=timezone.utc)
+    eur_weekly = generate_live_weekly_stats(symbol="EUR/USD", now_utc=fri_utc)
+    gbp_weekly = generate_live_weekly_stats(symbol="GBP/USD", now_utc=fri_utc)
+    weekly_txt = format_weekly_report(
+        eur_weekly,
+        extra_sections=[(f"{config.GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_weekly)],
+    )
+    assert f"🧩 بخش مجزا: {config.GBPUSD_STRATEGY_NAME} (GBP/USD)" in weekly_txt
+
 
 
 

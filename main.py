@@ -19,18 +19,21 @@ logger = logging.getLogger("main")
 
 from config import (
     ENABLE_EURUSD_SIGNALS,
+    ENABLE_GBPUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
+    GBPUSD_STRATEGY_NAME,
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_CHAT_IDS,
     validate_telegram_config,
 )
 from data.eurusd import get_eurusd_5m, get_eurusd_price
+from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
 from data.news import fetch_news
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_eurusd_scan, run_gold_scan
+from strategies.scan_runner import run_eurusd_scan, run_gbpusd_scan, run_gold_scan
 from strategies.weekly_report import (
     generate_live_daily_stats,
     generate_live_weekly_stats,
@@ -54,6 +57,16 @@ def scan_market(is_manual: bool = False, target_chat_id: str | None = None) -> N
         assert bot is not None
         if ENABLE_EURUSD_SIGNALS:
             run_eurusd_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
+        if ENABLE_GBPUSD_SIGNALS:
+            try:
+                run_gbpusd_scan(
+                    bot,
+                    is_manual=is_manual,
+                    target_chat_id=target_chat_id,
+                    notify_manual_status=False,
+                )
+            except Exception as gbp_exc:
+                logger.warning(f"GBP/USD scan warning (non-fatal): {gbp_exc}")
         if ENABLE_GOLD_SIGNALS:
             run_gold_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
     except Exception as exc:
@@ -103,12 +116,26 @@ def send_sleep() -> None:
             logger.warning(f"Could not fetch 5m bars for daily report refresh: {e}")
 
         stats = generate_live_daily_stats(symbol=sym, df5m=df5m)
+        extra_sections = []
+        if ENABLE_GBPUSD_SIGNALS:
+            try:
+                gbp_df5m = get_gbpusd_5m(1500)
+            except Exception as e:
+                gbp_df5m = None
+                logger.warning(f"Could not fetch GBP/USD 5m bars for daily report refresh: {e}")
+            try:
+                gbp_daily = generate_live_daily_stats(symbol="GBP/USD", df5m=gbp_df5m)
+                extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_daily))
+            except Exception as e:
+                logger.warning(f"GBP/USD daily stats error: {e}")
+
         msg = format_sleep_message(
             price,
             symbol=sym,
             decimals=EURUSD_DECIMALS if is_fx else 2,
             stats=stats,
             session_date_label=session_label,
+            extra_sections=extra_sections or None,
         )
         if bot.send_message(msg, reply_markup=bot.get_main_keyboard()):
             state["last_sleep_session"] = session_key
@@ -129,7 +156,24 @@ def send_weekly_report(target_chat_id: str | None = None) -> None:
         sym = "EUR/USD" if is_fx else "XAU/USD"
         df5m = get_eurusd_5m(1500) if is_fx else get_gold_5m(1500)
         stats = generate_live_weekly_stats(symbol=sym, df5m=df5m)
-        bot.send_message(format_weekly_report(stats), reply_markup=bot.get_main_keyboard(), chat_id=target_chat_id)
+        extra_sections = []
+        if ENABLE_GBPUSD_SIGNALS:
+            try:
+                gbp_df5m = get_gbpusd_5m(1500)
+            except Exception as e:
+                gbp_df5m = None
+                logger.warning(f"Could not fetch GBP/USD 5m bars for weekly report refresh: {e}")
+            try:
+                gbp_weekly = generate_live_weekly_stats(symbol="GBP/USD", df5m=gbp_df5m)
+                extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_weekly))
+            except Exception as e:
+                logger.warning(f"GBP/USD weekly stats error: {e}")
+
+        bot.send_message(
+            format_weekly_report(stats, extra_sections=extra_sections or None),
+            reply_markup=bot.get_main_keyboard(),
+            chat_id=target_chat_id,
+        )
         logger.info("Weekly report sent.")
     except Exception as exc:
         logger.error(f"Weekly report error: {redact_secrets(exc, TELEGRAM_BOT_TOKEN)}", exc_info=True)

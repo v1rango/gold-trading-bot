@@ -8,6 +8,7 @@ from typing import Optional
 
 from config import (
     ENABLE_EURUSD_SIGNALS,
+    ENABLE_GBPUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DAILY_MAX_LOSS_R,
     EURUSD_DECIMALS,
@@ -16,6 +17,16 @@ from config import (
     EURUSD_NEWS_BEFORE_MIN,
     EURUSD_PIP,
     EURUSD_STATE_FILE,
+    GBPUSD_COMMISSION_PIPS,
+    GBPUSD_DAILY_MAX_LOSS_R,
+    GBPUSD_DECIMALS,
+    GBPUSD_MAX_SAME_DIR_OPEN,
+    GBPUSD_MAX_SPREAD_PIPS,
+    GBPUSD_NEWS_AFTER_MIN,
+    GBPUSD_NEWS_BEFORE_MIN,
+    GBPUSD_PIP,
+    GBPUSD_STATE_FILE,
+    GBPUSD_STRATEGY_NAME,
     TIMEZONE,
 )
 from data.eurusd import (
@@ -24,6 +35,11 @@ from data.eurusd import (
     get_eurusd_30m,
     get_eurusd_5m,
     get_eurusd_price,
+)
+from data.gbpusd import (
+    get_gbpusd_2h,
+    get_gbpusd_5m,
+    get_gbpusd_price,
 )
 from data.gold import (
     get_gold_4h, get_gold_1h, get_gold_30m, get_gold_15m, get_gold_5m, get_gold_price,
@@ -35,6 +51,12 @@ from strategies.eurusd_engine import (
     get_eurusd_htf_bias,
     record_eurusd_signal,
     scan_eurusd_engines,
+)
+from strategies.gbpusd_engine import (
+    can_send_gbpusd_signal,
+    get_gbpusd_trend_label,
+    record_gbpusd_signal,
+    scan_gbpusd_squeeze_engine,
 )
 from strategies.indicators import calculate_indicators
 from strategies.multi_engine import (
@@ -342,3 +364,181 @@ def run_eurusd_scan(
         logger.info("Manual EUR/USD scan status sent to Telegram.")
     elif not sent_any:
         logger.info(f"EUR/USD scan finished silently | {htf_text} | {reason}")
+
+
+def run_gbpusd_scan(
+    bot: TelegramBot,
+    is_manual: bool = False,
+    target_chat_id: Optional[str] = None,
+    state: Optional[dict] = None,
+    now: Optional[datetime] = None,
+    notify_manual_status: bool = False,
+) -> None:
+    """Fetch isolated GBP/USD 2H/5M data, run 'استراتژی زن خیانتکار', and persist in isolated gbpusd store."""
+    raw_2h = get_gbpusd_2h()
+    try:
+        df2h = calculate_indicators(raw_2h)
+    except Exception:
+        df2h = raw_2h
+    df5m = get_gbpusd_5m()
+    price = get_gbpusd_price()
+
+    htf_dir, htf_text = get_gbpusd_trend_label(df2h)
+    htf_bias = {"BUY": "BULLISH", "SELL": "BEARISH"}.get(htf_dir, "NEUTRAL")
+
+    now_utc = (
+        now.astimezone(timezone.utc)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=timezone.utc) if now is not None else None)
+    )
+
+    try:
+        news_items = get_economic_calendar()
+    except Exception:
+        news_items = []
+    risk_info = assess_market_risk(
+        price,
+        news_items,
+        now_utc=now_utc,
+        news_window_before_min=GBPUSD_NEWS_BEFORE_MIN,
+        news_window_after_min=GBPUSD_NEWS_AFTER_MIN,
+        max_spread_alert=GBPUSD_MAX_SPREAD_PIPS,
+        pip_size=GBPUSD_PIP,
+        spread_digits=1,
+        currencies=("USD", "GBP"),
+        block_on_warning=True,
+    )
+
+    if not ENABLE_GBPUSD_SIGNALS:
+        candidates = []
+        reason = f"سیگنال‌دهی {GBPUSD_STRATEGY_NAME} غیرفعال است"
+        logger.info("GBP/USD signals disabled (ENABLE_GBPUSD_SIGNALS=False).")
+    elif risk_info.get("blocked"):
+        candidates = []
+        reason = f"ورود مسدود شد: {risk_info['block_reason']}"
+        logger.info(f"GBP/USD scan blocked by risk guard: {risk_info['block_reason']}")
+    else:
+        candidates, htf_text, reason = scan_gbpusd_squeeze_engine(
+            df2h,
+            live_price=price["price"],
+            now_utc=now_utc,
+            bid_price=price.get("bid"),
+            ask_price=price.get("ask"),
+        )
+
+    with _STATE_LOCK:
+        if state is None:
+            state = load_state(GBPUSD_STATE_FILE)
+
+        blocked_dirs = set()
+        try:
+            hist_signals = [dict(s) for s in (_load_history().get("gbpusd_signals") or [])]
+            if hist_signals and df5m is not None and not df5m.empty:
+                _evaluate_open_signals(hist_signals, df5m, active_symbol="GBP/USD")
+            guard = assess_eurusd_portfolio_guard(
+                hist_signals,
+                now_utc=now_utc,
+                max_same_dir_open=GBPUSD_MAX_SAME_DIR_OPEN,
+                max_daily_loss_r=GBPUSD_DAILY_MAX_LOSS_R,
+                symbol="GBP/USD",
+                commission_pips=GBPUSD_COMMISSION_PIPS,
+                pip_size=GBPUSD_PIP,
+            )
+            blocked_dirs = set(guard.get("blocked_directions") or set())
+            if not is_manual and guard.get("daily_loss_blocked"):
+                candidates = []
+                reason = (
+                    f"سقف ضرر روزانه ({guard['daily_net_r']:+.2f}R <= -{GBPUSD_DAILY_MAX_LOSS_R:.1f}R) "
+                    "فعال شد — ورود جدید متوقف است"
+                )
+                logger.info(f"GBP/USD daily loss guard active: {guard['daily_net_r']}R")
+        except Exception as e:
+            logger.warning(f"GBP/USD portfolio guard check warning (non-fatal): {e}")
+
+        sent_any = False
+        emitted_signals = []
+
+        for sig in candidates:
+            same_bar_dup = bool(
+                sig.candle_ts and state.get("last_engine_bar", {}).get(sig.strategy_name) == sig.candle_ts
+            )
+            if is_manual:
+                allowed = not same_bar_dup
+                skip_msg = "قبلاً در این کندل 2H ثبت شده است" if same_bar_dup else ""
+            else:
+                if sig.direction in blocked_dirs:
+                    allowed = False
+                    skip_msg = f"معامله باز هم‌جهت ({sig.direction}) در حال حاضر فعال است"
+                else:
+                    allowed, skip_msg = can_send_gbpusd_signal(sig, state, now_utc=now_utc)
+
+            if not allowed:
+                if is_manual:
+                    preview_msg = "📋 پیش‌نمایش اسکن دستی (قبلاً ثبت شده)\n━━━━━━━━━━━━━━\n" + format_signal(sig, price, risk_info=risk_info)
+                    bot.send_message(preview_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+                    sent_any = True
+                    break
+                logger.info(f"Skipped GBP/USD {sig.strategy_name} ({sig.direction}): {skip_msg}")
+                continue
+
+            next_num = int(state.get("last_signal_num", 0)) + 1
+            sig.signal_num = next_num
+
+            logger.info(
+                f"GBP/USD Signal triggered: #{next_num} [{sig.strategy_name}] {sig.direction} "
+                f"entry={sig.entry:.5f} TP={sig.take_profit:.5f} SL={sig.stop_loss:.5f} RR={sig.rr_ratio}"
+            )
+            msg = format_signal(sig, price, risk_info=risk_info)
+            if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id):
+                state["last_signal_num"] = next_num
+                record_gbpusd_signal(sig, state, now_utc=now_utc)
+                emitted_signals.append(sig)
+                blocked_dirs.add(sig.direction)
+                sent_any = True
+                if is_manual:
+                    break
+
+        save_state(state, GBPUSD_STATE_FILE)
+
+        lifecycle_events = []
+        try:
+            lifecycle_events = export_dashboard_snapshot(
+                price=price,
+                df4h=None,
+                df1h=df2h,
+                df30m=None,
+                df15m=None,
+                df5m=df5m,
+                htf_bias=htf_bias,
+                htf_text=htf_text,
+                reason_1h=reason,
+                emitted_signals=emitted_signals,
+                risk_info=risk_info,
+                news_items=news_items,
+                symbol="GBP/USD",
+                price_decimals=GBPUSD_DECIMALS,
+                preserve_primary_market=True,
+            ) or []
+        except Exception as e:
+            logger.warning(f"GBP/USD dashboard export warning (non-fatal): {e}")
+
+    for ev in lifecycle_events:
+        try:
+            bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+        except Exception as e:
+            logger.warning(f"GBP/USD lifecycle alert warning: {e}")
+
+    if not sent_any and is_manual and notify_manual_status:
+        status_msg = format_manual_status(
+            price,
+            df2h.iloc[-1],
+            reason,
+            htf_bias=htf_text,
+            symbol="GBP/USD",
+            decimals=GBPUSD_DECIMALS,
+            engine_note=f"بخش مجزا: {GBPUSD_STRATEGY_NAME} (2H Squeeze Breakout 07-17 UTC | SL<=18p | RR 1.6)",
+        )
+        bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+        logger.info("Manual GBP/USD scan status sent to Telegram.")
+    elif not sent_any:
+        logger.info(f"GBP/USD ({GBPUSD_STRATEGY_NAME}) scan finished silently | {htf_text} | {reason}")

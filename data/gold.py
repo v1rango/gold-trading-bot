@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 TV_WS_URL = "wss://data.tradingview.com/socket.io/websocket"
 TV_ORIGIN = "https://www.tradingview.com"
 TV_SYMBOLS = ("OANDA:XAUUSD", "TVC:GOLD", "FOREXCOM:XAUUSD")
-TV_INTERVAL_MAP = {"5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240"}
+TV_INTERVAL_MAP = {"5m": "5", "15m": "15", "30m": "30", "1h": "60", "2h": "120", "4h": "240"}
 
 SWISSQUOTE_URL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
 TV_SCANNER_URL = "https://scanner.tradingview.com/cfd/scan"

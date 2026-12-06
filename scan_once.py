@@ -23,18 +23,21 @@ logger = logging.getLogger("scanner")
 
 from config import (
     ENABLE_EURUSD_SIGNALS,
+    ENABLE_GBPUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
+    GBPUSD_STRATEGY_NAME,
     START_HOUR,
     TIMEZONE,
     validate_telegram_config,
 )
 from data.eurusd import get_eurusd_5m, get_eurusd_price
+from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
 from data.dashboard_export import refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_eurusd_scan, run_gold_scan
+from strategies.scan_runner import run_eurusd_scan, run_gbpusd_scan, run_gold_scan
 from strategies.weekly_report import (
     generate_live_daily_stats,
     generate_live_weekly_stats,
@@ -95,12 +98,26 @@ def send_sleep_if_needed(
         logger.warning(f"Could not fetch 5m bars for daily report refresh: {e}")
 
     daily_stats = generate_live_daily_stats(symbol=sym, df5m=df5m, now=now)
+    extra_sections = []
+    if ENABLE_GBPUSD_SIGNALS:
+        try:
+            gbp_df5m = get_gbpusd_5m(limit=1500)
+        except Exception as e:
+            gbp_df5m = None
+            logger.warning(f"Could not fetch GBP/USD 5m bars for daily report refresh: {e}")
+        try:
+            gbp_daily = generate_live_daily_stats(symbol="GBP/USD", df5m=gbp_df5m, now=now)
+            extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_daily))
+        except Exception as e:
+            logger.warning(f"GBP/USD daily stats error: {e}")
+
     sleep_msg = format_sleep_message(
         price,
         symbol=sym,
         decimals=EURUSD_DECIMALS if is_fx else 2,
         stats=daily_stats,
         session_date_label=session_label,
+        extra_sections=extra_sections or None,
     )
     sent = bot.send_message(sleep_msg, reply_markup=bot.get_main_keyboard())
     if sent:
@@ -145,7 +162,23 @@ def send_weekly_report_if_needed(
         logger.warning(f"Could not fetch 5m bars for weekly report refresh: {e}")
 
     stats = generate_live_weekly_stats(symbol=sym, df5m=df5m, now_utc=now_utc)
-    sent = bot.send_message(format_weekly_report(stats), reply_markup=bot.get_main_keyboard())
+    extra_sections = []
+    if ENABLE_GBPUSD_SIGNALS:
+        try:
+            gbp_df5m = get_gbpusd_5m(limit=1500)
+        except Exception as e:
+            gbp_df5m = None
+            logger.warning(f"Could not fetch GBP/USD 5m bars for weekly report refresh: {e}")
+        try:
+            gbp_weekly = generate_live_weekly_stats(symbol="GBP/USD", df5m=gbp_df5m, now_utc=now_utc)
+            extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_weekly))
+        except Exception as e:
+            logger.warning(f"GBP/USD weekly stats error: {e}")
+
+    sent = bot.send_message(
+        format_weekly_report(stats, extra_sections=extra_sections or None),
+        reply_markup=bot.get_main_keyboard(),
+    )
     if sent:
         mark_weekly_report_sent(state, now_utc=now_utc)
         if resolved_state_path:
@@ -184,6 +217,11 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     # 3. Scan active engines (wakeup message disabled)
     if ENABLE_EURUSD_SIGNALS:
         run_eurusd_scan(bot, is_manual=False, send_wakeup_msg=False, state=state, now=now)
+    if ENABLE_GBPUSD_SIGNALS:
+        try:
+            run_gbpusd_scan(bot, is_manual=False, now=now)
+        except Exception as e:
+            logger.warning(f"GBP/USD auto scan warning (non-fatal): {e}")
     if ENABLE_GOLD_SIGNALS:
         gold_state = state if not is_fx_only else load_state()
         run_gold_scan(bot, is_manual=False, send_wakeup_msg=False, state=gold_state, now=now)
@@ -254,6 +292,11 @@ def main():
         state = load_state(EURUSD_STATE_FILE) if is_fx else load_state()
         if ENABLE_EURUSD_SIGNALS:
             run_eurusd_scan(bot, is_manual=args.manual, send_wakeup_msg=False, state=state)
+        if ENABLE_GBPUSD_SIGNALS:
+            try:
+                run_gbpusd_scan(bot, is_manual=args.manual, notify_manual_status=False)
+            except Exception as e:
+                logger.warning(f"GBP/USD scan warning (non-fatal): {e}")
         if ENABLE_GOLD_SIGNALS:
             gold_state = state if not is_fx else load_state()
             run_gold_scan(

@@ -122,9 +122,12 @@ def assess_eurusd_portfolio_guard(
     now_utc: Optional[datetime] = None,
     max_same_dir_open: int = EURUSD_MAX_SAME_DIR_OPEN,
     max_daily_loss_r: float = EURUSD_DAILY_MAX_LOSS_R,
+    symbol: str = "EUR/USD",
+    commission_pips: float = EURUSD_COMMISSION_PIPS,
+    pip_size: float = EURUSD_PIP,
 ) -> Dict[str, object]:
     """
-    Evaluate concurrent open exposure per direction and today's realized EUR/USD R.
+    Evaluate concurrent open exposure per direction and today's realized R for a given FX symbol.
     Includes Trendo round-turn commission when calculating realized session PnL.
     """
     now = now_utc or datetime.now(timezone.utc)
@@ -144,7 +147,7 @@ def assess_eurusd_portfolio_guard(
     daily_decided = 0
 
     for s in (signals or []):
-        if s.get("symbol", "XAU/USD") != "EUR/USD":
+        if s.get("symbol", "XAU/USD") != symbol:
             continue
         raw_ts = s.get("timestamp_utc")
         sig_dt = None
@@ -170,8 +173,8 @@ def assess_eurusd_portfolio_guard(
         entry = float(s.get("entry") or 0.0)
         sl = float(s.get("stop_loss") or 0.0)
         rr = float(s.get("rr_ratio") or 1.5)
-        sl_pips = abs(entry - sl) / EURUSD_PIP if entry > 0 and sl > 0 else 0.0
-        comm_pips = float(s.get("commission_pips") if s.get("commission_pips") is not None else EURUSD_COMMISSION_PIPS)
+        sl_pips = abs(entry - sl) / pip_size if entry > 0 and sl > 0 else 0.0
+        comm_pips = float(s.get("commission_pips") if s.get("commission_pips") is not None else commission_pips)
         comm_r = (comm_pips / sl_pips) if sl_pips > 0 else 0.0
 
         if out == "TP_HIT":

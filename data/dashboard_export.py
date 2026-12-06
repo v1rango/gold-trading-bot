@@ -21,6 +21,9 @@ from config import (
     EURUSD_BROKER_NAME,
     EURUSD_COMMISSION_PIPS,
     EURUSD_SYMBOL,
+    GBPUSD_COMMISSION_PIPS,
+    GBPUSD_STRATEGY_NAME,
+    GBPUSD_SYMBOL,
     TIMEZONE,
 )
 from data.mongo_store import is_mongo_enabled, mongo_load_history, mongo_save_history
@@ -49,9 +52,11 @@ def _load_local_history() -> Optional[Dict[str, Any]]:
                 data = json.load(f)
             if isinstance(data, dict):
                 data.setdefault("signals", [])
+                data.setdefault("gbpusd_signals", [])
                 data.setdefault("news", [])
                 data.setdefault("news_updated_utc", "")
                 data.setdefault("market", {})
+                data.setdefault("gbpusd_market", {})
                 return data
         except Exception as e:
             logger.warning(f"Failed to read {HISTORY_FILE}: {e}")
@@ -62,9 +67,16 @@ def _load_history() -> Dict[str, Any]:
     if is_mongo_enabled():
         remote = mongo_load_history()
         if remote is not None:
+            remote.setdefault("gbpusd_signals", [])
+            remote.setdefault("gbpusd_market", {})
             return remote
         local_seed = _load_local_history()
-        if local_seed is not None and (local_seed.get("signals") or local_seed.get("news") or local_seed.get("market")):
+        if local_seed is not None and (
+            local_seed.get("signals")
+            or local_seed.get("gbpusd_signals")
+            or local_seed.get("news")
+            or local_seed.get("market")
+        ):
             if mongo_save_history(local_seed):
                 logger.info(f"Migrated local {HISTORY_FILE} ({len(local_seed.get('signals', []))} signals) to MongoDB.")
             return local_seed
@@ -72,7 +84,14 @@ def _load_history() -> Dict[str, Any]:
     local_data = _load_local_history()
     if local_data is not None:
         return local_data
-    return {"signals": [], "news": [], "news_updated_utc": "", "market": {}}
+    return {
+        "signals": [],
+        "gbpusd_signals": [],
+        "news": [],
+        "news_updated_utc": "",
+        "market": {},
+        "gbpusd_market": {},
+    }
 
 
 def _atomic_json_write(path: Path, data: Any) -> None:
@@ -325,7 +344,7 @@ def _evaluate_open_signals(
                 direction = sig.get("direction")
                 risk_dist = abs(entry - sl)
                 be_1r = (entry + risk_dist) if direction == "BUY" else (entry - risk_dist)
-                is_fx = sig.get("symbol", "XAU/USD") == "EUR/USD" or int(sig.get("decimals", 2)) >= 4
+                is_fx = sig.get("symbol", "XAU/USD") in ("EUR/USD", "GBP/USD") or int(sig.get("decimals", 2)) >= 4
                 pip_size = 0.0001 if is_fx else 1.0
                 _, fixed_be, _, _, _ = _replay_signal_bars(
                     sub, entry, sl, tp, direction, risk_dist, be_1r, pip_size,
@@ -348,7 +367,7 @@ def _evaluate_open_signals(
         direction = sig.get("direction")
         risk_dist = abs(entry - sl)
         be_1r = (entry + risk_dist) if direction == "BUY" else (entry - risk_dist)
-        is_fx = sig.get("symbol", "XAU/USD") == "EUR/USD" or int(sig.get("decimals", 2)) >= 4
+        is_fx = sig.get("symbol", "XAU/USD") in ("EUR/USD", "GBP/USD") or int(sig.get("decimals", 2)) >= 4
         pip_size = 0.0001 if is_fx else 1.0
         sig_spread_pips = float(sig.get("spread_pips") or 0.0)
 
@@ -420,6 +439,7 @@ def export_dashboard_snapshot(
     news_items: Optional[List[dict]] = None,
     symbol: str = "XAU/USD",
     price_decimals: int = 2,
+    preserve_primary_market: bool = False,
 ) -> List[dict]:
     """Update persistent dashboard history and write static JSON for GitHub Pages."""
     history = _load_history()
@@ -429,11 +449,13 @@ def export_dashboard_snapshot(
     ts_utc_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     ts_tehran_str = now_tehran.strftime("%Y-%m-%d %H:%M")
 
-    signals: List[dict] = history.get("signals", [])
+    is_gbp_isolated = bool(preserve_primary_market or symbol == "GBP/USD")
+    sig_key = "gbpusd_signals" if is_gbp_isolated else "signals"
+    signals: List[dict] = history.get(sig_key, [])
     existing_ids = {s.get("id") for s in signals}
 
     risk = risk_info or {}
-    is_fx_sym = symbol == "EUR/USD" or price_decimals >= 4
+    is_fx_sym = symbol in ("EUR/USD", "GBP/USD") or price_decimals >= 4
     live_spread_pips = risk.get("spread") if (is_fx_sym and risk.get("spread") is not None) else price.get("spread_pips")
 
     for sig in (emitted_signals or []):
@@ -465,8 +487,10 @@ def export_dashboard_snapshot(
             "reasons": passed_reasons,
             "auto_outcome": "OPEN",
         }
-        if sig_sym == "EUR/USD" or dec >= 4:
-            entry_rec["commission_pips"] = EURUSD_COMMISSION_PIPS
+        if sig_sym in ("EUR/USD", "GBP/USD") or dec >= 4:
+            entry_rec["commission_pips"] = (
+                GBPUSD_COMMISSION_PIPS if sig_sym == "GBP/USD" else EURUSD_COMMISSION_PIPS
+            )
             if live_spread_pips is not None:
                 entry_rec["spread_pips"] = round(float(live_spread_pips), 2)
         signals.insert(0, entry_rec)
@@ -477,6 +501,16 @@ def export_dashboard_snapshot(
 
     news = news_items if news_items is not None else _fetch_economic_news(history.get("news"))
 
+    default_source = (
+        GBPUSD_SYMBOL
+        if symbol == "GBP/USD"
+        else (EURUSD_SYMBOL if is_fx_sym else "OANDA:XAUUSD")
+    )
+    comm_pips = (
+        GBPUSD_COMMISSION_PIPS
+        if symbol == "GBP/USD"
+        else (EURUSD_COMMISSION_PIPS if is_fx_sym else 0.0)
+    )
     market_snapshot = {
         "symbol": symbol,
         "decimals": price_decimals,
@@ -488,9 +522,9 @@ def export_dashboard_snapshot(
         "spread_warning": risk.get("spread_warning", ""),
         "news_warning": risk.get("news_warning", ""),
         "change_24h": price.get("change_24h", 0.0),
-        "source": price.get("source", EURUSD_SYMBOL if is_fx_sym else "OANDA:XAUUSD"),
+        "source": price.get("source", default_source),
         "broker": EURUSD_BROKER_NAME if is_fx_sym else "OANDA",
-        "commission_pips": EURUSD_COMMISSION_PIPS if is_fx_sym else 0.0,
+        "commission_pips": comm_pips,
         "htf_bias": htf_bias,
         "htf_text": htf_text,
         "reason_1h": reason_1h,
@@ -501,22 +535,32 @@ def export_dashboard_snapshot(
         "indicators_5m": _extract_tf_snapshot(df5m, price_decimals),
     }
 
-    payload = {
-        "updated_at_utc": ts_utc_iso,
-        "updated_at_tehran": ts_tehran_str,
-        "market": market_snapshot,
-        "signals": signals,
-        "news": news,
-    }
+    if is_gbp_isolated:
+        history["gbpusd_signals"] = signals
+        history["gbpusd_market"] = market_snapshot
+    else:
+        history["signals"] = signals
+        history["market"] = market_snapshot
 
-    history["signals"] = signals
     history["news"] = news
     history["news_updated_utc"] = ts_utc_iso
     history["updated_at_tehran"] = ts_tehran_str
-    history["market"] = market_snapshot
+
+    payload = {
+        "updated_at_utc": ts_utc_iso,
+        "updated_at_tehran": ts_tehran_str,
+        "market": history.get("market", {}),
+        "signals": history.get("signals", []),
+        "news": news,
+    }
+    if history.get("gbpusd_market"):
+        payload["gbpusd_market"] = history["gbpusd_market"]
+    if history.get("gbpusd_signals"):
+        payload["gbpusd_signals"] = history["gbpusd_signals"]
+
     _save_history(history)
     _write_output_json(payload)
-    logger.info(f"Dashboard snapshot exported ({len(signals)} signals, {len(news)} news items).")
+    logger.info(f"Dashboard snapshot exported ({len(signals)} signals [{sig_key}], {len(news)} news items).")
     return lifecycle_events
 
 
@@ -563,6 +607,10 @@ def refresh_dashboard_from_cache(price: Optional[dict] = None) -> bool:
         "signals": history.get("signals", []),
         "news": news,
     }
+    if history.get("gbpusd_market"):
+        payload["gbpusd_market"] = history["gbpusd_market"]
+    if history.get("gbpusd_signals"):
+        payload["gbpusd_signals"] = history["gbpusd_signals"]
     history["news"] = news
     history["news_updated_utc"] = ts_utc_iso
     history["updated_at_tehran"] = ts_tehran_str

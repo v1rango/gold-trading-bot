@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from config import EURUSD_COMMISSION_PIPS, START_HOUR, TIMEZONE
+from config import EURUSD_COMMISSION_PIPS, GBPUSD_COMMISSION_PIPS, START_HOUR, TIMEZONE
 from data.dashboard_export import _evaluate_open_signals, _load_history, _save_history
 
 logger = logging.getLogger(__name__)
@@ -272,10 +272,11 @@ def compute_weekly_stats(
 
 def _refresh_history_signals(symbol: str, df5m: Optional[pd.DataFrame]) -> List[dict]:
     history = _load_history()
-    signals = history.get("signals", [])
+    sig_key = "gbpusd_signals" if symbol == "GBP/USD" else "signals"
+    signals = history.get(sig_key, [])
     if df5m is not None and not df5m.empty and signals:
         _evaluate_open_signals(signals, df5m, active_symbol=symbol)
-        history["signals"] = signals
+        history[sig_key] = signals
         _save_history(history)
     return signals
 
@@ -287,7 +288,11 @@ def generate_live_daily_stats(
 ) -> Dict[str, Any]:
     """Load persisted signal history, refresh open outcomes if df5m is supplied, and return daily stats."""
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
-    comm = EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0
+    comm = (
+        GBPUSD_COMMISSION_PIPS
+        if symbol == "GBP/USD"
+        else (EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0)
+    )
     return compute_daily_stats(signals, symbol=symbol, now=now, commission_pips=comm)
 
 
@@ -298,7 +303,11 @@ def generate_live_weekly_stats(
 ) -> Dict[str, Any]:
     """Load persisted signal history, refresh open outcomes if df5m is supplied, and return weekly stats."""
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
-    comm = EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0
+    comm = (
+        GBPUSD_COMMISSION_PIPS
+        if symbol == "GBP/USD"
+        else (EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0)
+    )
     return compute_weekly_stats(signals, symbol=symbol, now_utc=now_utc, commission_pips=comm)
 
 

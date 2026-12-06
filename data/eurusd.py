@@ -32,12 +32,12 @@ EURUSD_TV_SCANNER_URL = "https://scanner.tradingview.com/forex/scan"
 EURUSD_INSTAFOREX_URL = "https://quotes.instaforex.com/api/quotesTick?m=json&q=eurusd"
 
 
-def _fetch_eurusd_tv_candles(interval: str, bars: int = 350) -> pd.DataFrame:
-    """Fetch Spot EUR/USD OHLCV candles from TradingView WebSocket."""
+def fetch_fx_tv_candles(symbols: tuple[str, ...], interval: str, bars: int = 350, label: str = "EUR/USD") -> pd.DataFrame:
+    """Fetch Spot FX OHLCV candles from TradingView WebSocket using ordered broker symbols."""
     tv_tf = TV_INTERVAL_MAP.get(interval, "60")
     last_err = None
 
-    for symbol in EURUSD_TV_SYMBOLS:
+    for symbol in symbols:
         ws = None
         try:
             ws = websocket.create_connection(TV_WS_URL, origin=TV_ORIGIN, timeout=12)
@@ -110,11 +110,11 @@ def _fetch_eurusd_tv_candles(interval: str, bars: int = 350) -> pd.DataFrame:
                 df = pd.DataFrame(rows).set_index("timestamp").sort_index()
                 df = df[~df.index.duplicated(keep="last")].dropna()
                 if len(df) >= 50:
-                    logger.info(f"Fetched {len(df)} EUR/USD candles ({interval}) from {symbol}")
+                    logger.info(f"Fetched {len(df)} {label} candles ({interval}) from {symbol}")
                     return df.tail(bars)
         except Exception as e:
             last_err = e
-            logger.warning(f"TradingView EUR/USD candles failed for {symbol} ({interval}): {e}")
+            logger.warning(f"TradingView {label} candles failed for {symbol} ({interval}): {e}")
         finally:
             if ws is not None:
                 try:
@@ -122,7 +122,12 @@ def _fetch_eurusd_tv_candles(interval: str, bars: int = 350) -> pd.DataFrame:
                 except Exception:
                     pass
 
-    raise RuntimeError(f"TradingView EUR/USD candle fetch failed: {last_err}")
+    raise RuntimeError(f"TradingView {label} candle fetch failed: {last_err}")
+
+
+def _fetch_eurusd_tv_candles(interval: str, bars: int = 350) -> pd.DataFrame:
+    """Fetch Spot EUR/USD OHLCV candles from TradingView WebSocket."""
+    return fetch_fx_tv_candles(EURUSD_TV_SYMBOLS, interval, bars=bars, label="EUR/USD")
 
 
 def get_eurusd_4h(limit: int = 350) -> pd.DataFrame:
@@ -150,18 +155,23 @@ def get_eurusd_5m(limit: int = 400) -> pd.DataFrame:
     return _fetch_eurusd_tv_candles("5m", limit)
 
 
-def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
-    """Fetch real-time Spot EUR/USD ECN quote from TradingView WebSocket."""
+def fetch_fx_tv_ws_quote(
+    symbols: tuple[str, ...],
+    decimals: int = EURUSD_DECIMALS,
+    pip: float = EURUSD_PIP,
+    label: str = "EUR/USD",
+) -> Optional[Dict]:
+    """Fetch real-time Spot FX ECN quote from TradingView WebSocket."""
     ws = None
     try:
         ws = websocket.create_connection(TV_WS_URL, origin=TV_ORIGIN, timeout=8)
         qs = _rand_id("qs")
         _tv_send(ws, "set_auth_token", ["unauthorized_user_token"])
         _tv_send(ws, "quote_create_session", [qs])
-        _tv_send(ws, "quote_add_symbols", [qs, *EURUSD_TV_SYMBOLS])
+        _tv_send(ws, "quote_add_symbols", [qs, *symbols])
 
         quotes: Dict[str, dict] = {}
-        primary = EURUSD_TV_SYMBOLS[0]
+        primary = symbols[0]
         for _ in range(25):
             raw = ws.recv()
             if "~h~" in raw:
@@ -177,7 +187,7 @@ def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
             if "lp" in pq and ("chp" in pq or "prev_close_price" in pq):
                 break
 
-        for sym in EURUSD_TV_SYMBOLS:
+        for sym in symbols:
             q = quotes.get(sym)
             if q and q.get("lp"):
                 price = float(q["lp"])
@@ -193,15 +203,15 @@ def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
                 if ask < bid:
                     bid, ask = ask, bid
                 return {
-                    "price": round(price, EURUSD_DECIMALS),
+                    "price": round(price, decimals),
                     "change_24h": round(chp, 2),
-                    "bid": round(bid, EURUSD_DECIMALS),
-                    "ask": round(ask, EURUSD_DECIMALS),
-                    "spread_pips": round(max(0.0, ask - bid) / EURUSD_PIP, 2),
+                    "bid": round(bid, decimals),
+                    "ask": round(ask, decimals),
+                    "spread_pips": round(max(0.0, ask - bid) / pip, 2),
                     "source": q.get("original_name", sym),
                 }
     except Exception as e:
-        logger.warning(f"TV WS EUR/USD quote failed: {e}")
+        logger.warning(f"TV WS {label} quote failed: {e}")
     finally:
         if ws is not None:
             try:
@@ -209,6 +219,11 @@ def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
             except Exception:
                 pass
     return None
+
+
+def _get_eurusd_tv_ws_quote() -> Optional[Dict]:
+    """Fetch real-time Spot EUR/USD ECN quote from TradingView WebSocket."""
+    return fetch_fx_tv_ws_quote(EURUSD_TV_SYMBOLS, EURUSD_DECIMALS, EURUSD_PIP, label="EUR/USD")
 
 
 def _get_eurusd_swissquote_quote() -> Optional[Dict]:

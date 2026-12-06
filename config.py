@@ -76,6 +76,28 @@ EURUSD_NEWS_BEFORE_MIN     = 30    # Block entries 30m before High-impact EUR/US
 EURUSD_NEWS_AFTER_MIN      = 30    # Block entries 30m after High-impact EUR/USD news
 EURUSD_STATE_FILE          = "state_eurusd.json"
 
+# ===== GBP/USD — استراتژی زن خیانتکار (2H BB/KC Squeeze Breakout, Trendo ECN) =====
+GBPUSD_SYMBOL              = "PEPPERSTONE:GBPUSD"
+GBPUSD_STRATEGY_NAME       = "استراتژی زن خیانتکار"
+ENABLE_GBPUSD_SIGNALS      = os.getenv("ENABLE_GBPUSD_SIGNALS", "true").strip().lower() in (
+    "1", "true", "yes", "on"
+)
+GBPUSD_PIP                 = 0.0001
+GBPUSD_DECIMALS            = 5
+GBPUSD_UTC_START_HOUR      = 7     # 07:00 UTC
+GBPUSD_UTC_END_HOUR        = 17    # 17:00 UTC
+GBPUSD_DEDUP_MINUTES       = 120   # Min 2h gap per direction (matches 2H bar)
+GBPUSD_MAX_SPREAD_PIPS     = 1.8   # Block entries when raw spread > 1.8 pips (Trendo ECN)
+GBPUSD_COMMISSION_PIPS     = 0.6   # $6.00/lot round-turn
+GBPUSD_MIN_SL_PIPS         = 10.0
+GBPUSD_MAX_SL_PIPS         = 18.0  # Small-capital SL cap ($5.40 max at 0.03 lot)
+GBPUSD_RR_RATIO            = 1.6
+GBPUSD_DAILY_MAX_LOSS_R    = 2.0
+GBPUSD_MAX_SAME_DIR_OPEN   = 1
+GBPUSD_NEWS_BEFORE_MIN     = 30
+GBPUSD_NEWS_AFTER_MIN      = 30
+GBPUSD_STATE_FILE          = "state_gbpusd.json"
+
 # ===== Timezone =====
 TIMEZONE = pytz.timezone("Asia/Tehran")
 
