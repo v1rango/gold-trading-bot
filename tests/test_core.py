@@ -1890,11 +1890,11 @@ def test_trendo_portfolio_guard_backtester_and_commission():
     assert ex_px == 1.09100
 
 
-def _make_gbpusd_squeeze_2h_df(direction: str = "BUY") -> pd.DataFrame:
-    """Build synthetic 2H GBP/USD OHLCV ending on a compressed breakout bar (iloc[-2])."""
+def _make_gbpusd_squeeze_1h_df(direction: str = "BUY") -> pd.DataFrame:
+    """Build synthetic 1H GBP/USD OHLCV ending on a compressed breakout bar (iloc[-2])."""
     n = 225
-    # End forming bar at Thu 2026-12-03 12:00 UTC -> closed bar iloc[-2] at 10:00 UTC (t_eval=12:00 UTC)
-    idx = pd.date_range(end="2026-12-03 12:00:00", periods=n, freq="2h")
+    # End forming bar at Thu 2026-12-03 11:00 UTC -> closed bar iloc[-2] at 10:00 UTC (t_eval=11:00 UTC)
+    idx = pd.date_range(end="2026-12-03 11:00:00", periods=n, freq="1h")
     rows = []
     base = 1.26000 if direction == "BUY" else 1.28000
     for i in range(n):
@@ -1940,8 +1940,8 @@ def _make_gbpusd_squeeze_2h_df(direction: str = "BUY") -> pd.DataFrame:
 def test_gbpusd_squeeze_engine_buy_sell_and_sl_cap():
     from strategies.gbpusd_engine import scan_gbpusd_squeeze_engine
 
-    df_buy = _make_gbpusd_squeeze_2h_df("BUY")
-    now_buy = (df_buy.index[-2] + pd.Timedelta(hours=2, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
+    df_buy = _make_gbpusd_squeeze_1h_df("BUY")
+    now_buy = (df_buy.index[-2] + pd.Timedelta(hours=1, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
     close_buy = float(df_buy.iloc[-2]["close"])
     sigs_buy, _, reason_buy = scan_gbpusd_squeeze_engine(
         df_buy,
@@ -1953,15 +1953,16 @@ def test_gbpusd_squeeze_engine_buy_sell_and_sl_cap():
     assert len(sigs_buy) == 1, f"Expected BUY signal, got none ({reason_buy})"
     sb = sigs_buy[0]
     assert sb.symbol == "GBP/USD"
+    assert sb.timeframe == "1H Squeeze"
     assert sb.strategy_name == config.GBPUSD_STRATEGY_NAME
     assert sb.direction == "BUY"
     assert sb.entry == pytest.approx(close_buy + 0.00002, abs=1e-6)
     assert sb.rr_ratio == 1.6
     sl_pips_b = (sb.entry - sb.stop_loss) / config.GBPUSD_PIP
-    assert 10.0 - 1e-6 <= sl_pips_b <= 18.0 + 1e-6
+    assert 10.0 - 1e-6 <= sl_pips_b <= 25.0 + 1e-6
 
-    df_sell = _make_gbpusd_squeeze_2h_df("SELL")
-    now_sell = (df_sell.index[-2] + pd.Timedelta(hours=2, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
+    df_sell = _make_gbpusd_squeeze_1h_df("SELL")
+    now_sell = (df_sell.index[-2] + pd.Timedelta(hours=1, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
     close_sell = float(df_sell.iloc[-2]["close"])
     sigs_sell, _, reason_sell = scan_gbpusd_squeeze_engine(
         df_sell,
@@ -1975,7 +1976,7 @@ def test_gbpusd_squeeze_engine_buy_sell_and_sl_cap():
     assert ss.direction == "SELL"
     assert ss.entry == pytest.approx(close_sell - 0.00002, abs=1e-6)
     sl_pips_s = (ss.stop_loss - ss.entry) / config.GBPUSD_PIP
-    assert 10.0 - 1e-6 <= sl_pips_s <= 18.0 + 1e-6
+    assert 10.0 - 1e-6 <= sl_pips_s <= 25.0 + 1e-6
 
 
 def test_gbpusd_formatter_header_and_lifecycle():
@@ -2031,13 +2032,13 @@ def test_gbpusd_isolation_history_reports_and_scan_runner(monkeypatch, tmp_path)
         encoding="utf-8",
     )
 
-    df2h = _make_gbpusd_squeeze_2h_df("BUY")
-    close_px = float(df2h.iloc[-2]["close"])
-    now_utc = (df2h.index[-2] + pd.Timedelta(hours=2, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
+    df1h = _make_gbpusd_squeeze_1h_df("BUY")
+    close_px = float(df1h.iloc[-2]["close"])
+    now_utc = (df1h.index[-2] + pd.Timedelta(hours=1, minutes=5)).to_pydatetime().replace(tzinfo=timezone.utc)
 
     monkeypatch.setattr(scan_runner, "ENABLE_GBPUSD_SIGNALS", True)
     monkeypatch.setattr(scan_runner, "GBPUSD_STATE_FILE", str(gbp_state_path))
-    monkeypatch.setattr(scan_runner, "get_gbpusd_2h", lambda: df2h)
+    monkeypatch.setattr(scan_runner, "get_gbpusd_1h", lambda: df1h)
     monkeypatch.setattr(scan_runner, "get_gbpusd_5m", lambda limit=1500: pd.DataFrame())
     monkeypatch.setattr(
         scan_runner,

@@ -23,9 +23,9 @@ GBPUSD_TV_SYMBOLS = ("PEPPERSTONE:GBPUSD", "ICMARKETS:GBPUSD", "FX:GBPUSD", "OAN
 GBPUSD_SWISSQUOTE_URL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/GBP/USD"
 
 
-def get_gbpusd_2h(limit: int = 350) -> pd.DataFrame:
-    """2-hour GBP/USD candles."""
-    return fetch_fx_tv_candles(GBPUSD_TV_SYMBOLS, "2h", bars=limit, label="GBP/USD")
+def get_gbpusd_1h(limit: int = 350) -> pd.DataFrame:
+    """1-hour GBP/USD candles."""
+    return fetch_fx_tv_candles(GBPUSD_TV_SYMBOLS, "1h", bars=limit, label="GBP/USD")
 
 
 def get_gbpusd_5m(limit: int = 1500) -> pd.DataFrame:

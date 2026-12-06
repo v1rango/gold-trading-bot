@@ -37,7 +37,7 @@ from data.eurusd import (
     get_eurusd_price,
 )
 from data.gbpusd import (
-    get_gbpusd_2h,
+    get_gbpusd_1h,
     get_gbpusd_5m,
     get_gbpusd_price,
 )
@@ -374,16 +374,16 @@ def run_gbpusd_scan(
     now: Optional[datetime] = None,
     notify_manual_status: bool = False,
 ) -> None:
-    """Fetch isolated GBP/USD 2H/5M data, run 'استراتژی زن خیانتکار', and persist in isolated gbpusd store."""
-    raw_2h = get_gbpusd_2h()
+    """Fetch isolated GBP/USD 1H/5M data, run 'استراتژی زن خیانتکار', and persist in isolated gbpusd store."""
+    raw_1h = get_gbpusd_1h()
     try:
-        df2h = calculate_indicators(raw_2h)
+        df1h = calculate_indicators(raw_1h)
     except Exception:
-        df2h = raw_2h
+        df1h = raw_1h
     df5m = get_gbpusd_5m()
     price = get_gbpusd_price()
 
-    htf_dir, htf_text = get_gbpusd_trend_label(df2h)
+    htf_dir, htf_text = get_gbpusd_trend_label(df1h)
     htf_bias = {"BUY": "BULLISH", "SELL": "BEARISH"}.get(htf_dir, "NEUTRAL")
 
     now_utc = (
@@ -419,7 +419,7 @@ def run_gbpusd_scan(
         logger.info(f"GBP/USD scan blocked by risk guard: {risk_info['block_reason']}")
     else:
         candidates, htf_text, reason = scan_gbpusd_squeeze_engine(
-            df2h,
+            df1h,
             live_price=price["price"],
             now_utc=now_utc,
             bid_price=price.get("bid"),
@@ -464,7 +464,7 @@ def run_gbpusd_scan(
             )
             if is_manual:
                 allowed = not same_bar_dup
-                skip_msg = "قبلاً در این کندل 2H ثبت شده است" if same_bar_dup else ""
+                skip_msg = "قبلاً در این کندل 1H ثبت شده است" if same_bar_dup else ""
             else:
                 if sig.direction in blocked_dirs:
                     allowed = False
@@ -505,7 +505,7 @@ def run_gbpusd_scan(
             lifecycle_events = export_dashboard_snapshot(
                 price=price,
                 df4h=None,
-                df1h=df2h,
+                df1h=df1h,
                 df30m=None,
                 df15m=None,
                 df5m=df5m,
@@ -531,12 +531,12 @@ def run_gbpusd_scan(
     if not sent_any and is_manual and notify_manual_status:
         status_msg = format_manual_status(
             price,
-            df2h.iloc[-1],
+            df1h.iloc[-1],
             reason,
             htf_bias=htf_text,
             symbol="GBP/USD",
             decimals=GBPUSD_DECIMALS,
-            engine_note=f"بخش مجزا: {GBPUSD_STRATEGY_NAME} (2H Squeeze Breakout 07-17 UTC | SL<=18p | RR 1.6)",
+            engine_note=f"بخش مجزا: {GBPUSD_STRATEGY_NAME} (1H Squeeze Breakout 07-17 UTC | SL<=25p | RR 1.6)",
         )
         bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
         logger.info("Manual GBP/USD scan status sent to Telegram.")
