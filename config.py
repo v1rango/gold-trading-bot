@@ -76,7 +76,7 @@ EURUSD_NEWS_BEFORE_MIN     = 30    # Block entries 30m before High-impact EUR/US
 EURUSD_NEWS_AFTER_MIN      = 30    # Block entries 30m after High-impact EUR/USD news
 EURUSD_STATE_FILE          = "state_eurusd.json"
 
-# ===== GBP/USD — استراتژی زن خیانتکار (2H BB/KC Squeeze Breakout, Trendo ECN) =====
+# ===== GBP/USD — استراتژی زن خیانتکار (1H BB/KC Squeeze Breakout, Trendo ECN) =====
 GBPUSD_SYMBOL              = "PEPPERSTONE:GBPUSD"
 GBPUSD_STRATEGY_NAME       = "استراتژی زن خیانتکار"
 ENABLE_GBPUSD_SIGNALS      = os.getenv("ENABLE_GBPUSD_SIGNALS", "true").strip().lower() in (

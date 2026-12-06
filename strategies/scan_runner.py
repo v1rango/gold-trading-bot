@@ -358,7 +358,7 @@ def run_eurusd_scan(
             htf_bias=htf_text,
             symbol="EUR/USD",
             decimals=EURUSD_DECIMALS,
-            engine_note="در حال رصد ۲ موتور EUR/USD (30M شکست رنج آسیا 07-11 UTC + 5M پولبک VWAP) | تنظیم ترندو ECN",
+            engine_note="در حال رصد موتور EUR/USD (شکست رنج آسیا 30M | 07-11 UTC) | تنظیم ترندو ECN",
         )
         bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
         logger.info("Manual EUR/USD scan status sent to Telegram.")

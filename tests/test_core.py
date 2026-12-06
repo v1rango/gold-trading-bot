@@ -1071,7 +1071,7 @@ def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
     cands, htf_text, _ = scan_eurusd_engines(df1h, df30, df15, df5, live_price=1.09240, now_utc=now_eval)
     names = [c.strategy_name for c in cands]
     assert "شکست رنج آسیا (30M)" in names
-    assert "پولبک روند + VWAP (5M)" in names
+    assert "پولبک روند + VWAP (5M)" not in names
     assert "صعودی" in htf_text
 
     sig30 = next(c for c in cands if c.strategy_name == "شکست رنج آسیا (30M)")

@@ -1,9 +1,8 @@
 """
-Multi-Timeframe EUR/USD Signal Engine (H1 + 30M + 15M + 5M) — Trendo ECN calibrated.
+Multi-Timeframe EUR/USD Signal Engine (H1 + 30M) — Trendo ECN calibrated.
 
 Verified with full Bid/Ask spread + $6/lot (0.6 pip) commission:
   1. Asian Trend Breakout (30M, 07:00-11:00 UTC) — 2Y PF 1.35 (+27.95R, Max DD 8.41R)
-  2. Trend + Daily VWAP Pullback (5M) — 45m dedup + anti-stacking
 """
 from __future__ import annotations
 
@@ -525,9 +524,9 @@ def scan_eurusd_engines(
     ask_price: Optional[float] = None,
 ) -> Tuple[List[TradingSignal], str, str]:
     """
-    Evaluate Trendo-calibrated EUR/USD engines in priority order:
+    Evaluate Trendo-calibrated EUR/USD engine:
       1. Asian Trend Breakout (30M, 07:00-11:00 UTC)
-      2. Trend + Daily VWAP Pullback (5M, 45m dedup)
+    (5M VWAP Pullback removed after negative 6-month Trendo ECN backtest.)
     Returns (candidates, htf_text, status_reason).
     """
     _, htf_text = get_eurusd_htf_bias(df1h)
@@ -550,36 +549,17 @@ def scan_eurusd_engines(
     if sig_30_bo:
         candidates.append(sig_30_bo)
 
-    sig_5_pb = _check_vwap_ema_pullback(
-        df5m,
-        df1h,
-        live_price=live_price,
-        tf_minutes=5,
-        tf_label="5M",
-        strat_name="پولبک روند + VWAP (5M)",
-        min_sl_pips=6.0,
-        rr=1.5,
-        require_h1_ema200=True,
-        require_tf_ema200=False,
-        win_prob=58.0,
-        now_utc=now_utc,
-        bid_price=bid_price,
-        ask_price=ask_price,
-    )
-    if sig_5_pb:
-        candidates.append(sig_5_pb)
-
     if candidates:
         reason = f"{len(candidates)} ستاپ EUR/USD آماده"
     else:
         ts_check = now_utc or datetime.now(timezone.utc)
-        if not (EURUSD_UTC_START_HOUR <= ts_check.hour < EURUSD_UTC_END_HOUR):
-            reason = "خارج از سشن فعال لندن/نیویورک (07:00-16:00 UTC)"
+        if not (EURUSD_UTC_START_HOUR <= ts_check.hour < EURUSD_BREAKOUT_END_HOUR):
+            reason = f"خارج از پنجره شکست آسیا ({EURUSD_UTC_START_HOUR:02d}:00-{EURUSD_BREAKOUT_END_HOUR:02d} UTC)"
         else:
             r1 = df1h.iloc[-2] if len(df1h) >= 2 else None
-            r5 = df5m.iloc[-2] if len(df5m) >= 2 else None
+            r30 = df30m.iloc[-2] if len(df30m) >= 2 else None
             adx_1h = f"{r1['adx']:.1f}" if r1 is not None and not pd.isna(r1["adx"]) else "--"
-            adx_5m = f"{r5['adx']:.1f}" if r5 is not None and not pd.isna(r5["adx"]) else "--"
-            reason = f"منتظر شکست رنج یا پولبک روی VWAP/EMA20 (ADX 1H={adx_1h} | 5M={adx_5m})"
+            adx_30m = f"{r30['adx']:.1f}" if r30 is not None and not pd.isna(r30["adx"]) else "--"
+            reason = f"منتظر شکست رنج آسیا (30M) هم‌راستا با H1 (ADX 1H={adx_1h} | 30M={adx_30m})"
 
     return candidates, htf_text, reason
