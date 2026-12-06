@@ -1,4 +1,4 @@
-/* EUR/USD & XAU/USD Minimal Pro Terminal */
+/* EUR/USD & GBP/USD Calm Pro Terminal — Auto TP/SL Analytics */
 
 function formatInstrumentPrice(val, decimals = 5, isFx = true) {
   const num = Number(val);
@@ -7,13 +7,27 @@ function formatInstrumentPrice(val, decimals = 5, isFx = true) {
   return `$${num.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 }
 
+function getActiveMarketSnapshot() {
+  if (!dashboardData) return {};
+  if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_market || {};
+  return dashboardData.market || {};
+}
+
+function getActiveSignals() {
+  if (!dashboardData) return [];
+  if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_signals || [];
+  return dashboardData.signals || [];
+}
+
 function getActiveInstrument() {
-  const sym = dashboardData?.market?.symbol || "EUR/USD";
-  const isFx = sym === "EUR/USD";
+  const m = getActiveMarketSnapshot();
+  const sym = activeSymbol === "GBP/USD" ? "GBP/USD" : (m.symbol || "EUR/USD");
+  const isFx = sym === "EUR/USD" || sym === "GBP/USD";
+  const tvSymbol = sym === "GBP/USD" ? "PEPPERSTONE:GBPUSD" : (isFx ? "PEPPERSTONE:EURUSD" : "OANDA:XAUUSD");
   return {
     symbol: sym,
-    tvSymbol: isFx ? "PEPPERSTONE:EURUSD" : "OANDA:XAUUSD",
-    decimals: Number(dashboardData?.market?.decimals ?? (isFx ? 5 : 2)),
+    tvSymbol,
+    decimals: Number(m.decimals ?? (isFx ? 5 : 2)),
     isFx,
   };
 }
@@ -39,6 +53,8 @@ let liveBrowserQuote = null;
 let currentFilter = "ALL";
 let currentChartTf = "15";
 let activeView = "terminal";
+let activeSymbol = "EUR/USD";
+let selectedLot = 0.03;
 let chatHistory = [];
 let initialized = false;
 
@@ -138,6 +154,7 @@ function getSettings() {
       aiEndpoint: parsed.aiEndpoint || "",
       geminiSearch: parsed.geminiSearch !== false,
       defaultRisk: Number(parsed.defaultRisk) > 0 ? Number(parsed.defaultRisk) : 10,
+      defaultLot: Number(parsed.defaultLot) > 0 ? Number(parsed.defaultLot) : 0.03,
     };
   } catch {
     return {
@@ -147,6 +164,7 @@ function getSettings() {
       aiEndpoint: "",
       geminiSearch: true,
       defaultRisk: 10,
+      defaultLot: 0.03,
     };
   }
 }
@@ -275,19 +293,19 @@ function renderTradingView(tf = currentChartTf) {
     hide_legend: false,
     save_image: false,
     container_id: "tv-chart-container",
-    backgroundColor: "#050608",
-    gridColor: "#141820",
+    backgroundColor: "#0a1017",
+    gridColor: "rgba(148, 163, 184, 0.08)",
     overrides: {
-      "paneProperties.background": "#050608",
+      "paneProperties.background": "#0a1017",
       "paneProperties.backgroundType": "solid",
-      "paneProperties.vertGridProperties.color": "#141820",
-      "paneProperties.horzGridProperties.color": "#141820",
-      "mainSeriesProperties.candleStyle.upColor": "#0ecb81",
-      "mainSeriesProperties.candleStyle.downColor": "#f6465d",
-      "mainSeriesProperties.candleStyle.borderUpColor": "#0ecb81",
-      "mainSeriesProperties.candleStyle.borderDownColor": "#f6465d",
-      "mainSeriesProperties.candleStyle.wickUpColor": "#0ecb81",
-      "mainSeriesProperties.candleStyle.wickDownColor": "#f6465d",
+      "paneProperties.vertGridProperties.color": "rgba(148, 163, 184, 0.08)",
+      "paneProperties.horzGridProperties.color": "rgba(148, 163, 184, 0.08)",
+      "mainSeriesProperties.candleStyle.upColor": "#34d399",
+      "mainSeriesProperties.candleStyle.downColor": "#fb7185",
+      "mainSeriesProperties.candleStyle.borderUpColor": "#34d399",
+      "mainSeriesProperties.candleStyle.borderDownColor": "#fb7185",
+      "mainSeriesProperties.candleStyle.wickUpColor": "#34d399",
+      "mainSeriesProperties.candleStyle.wickDownColor": "#fb7185",
     },
   });
 }
@@ -337,7 +355,7 @@ async function fetchLiveBrowserPrice() {
 
 function getEffectiveMarketPrice() {
   if (liveBrowserQuote?.price) return liveBrowserQuote;
-  const m = dashboardData?.market;
+  const m = getActiveMarketSnapshot();
   if (m?.price) {
     const updatedStr = dashboardData?.updated_at_tehran || "";
     const shortTs = updatedStr.length >= 16 ? updatedStr.slice(5, 16) : updatedStr || "JSON";
@@ -352,9 +370,17 @@ function getEffectiveMarketPrice() {
 
 function renderLiveHeaderPrice() {
   const q = getEffectiveMarketPrice();
-  if (!q) return;
-
   const inst = getActiveInstrument();
+  const nameEl = document.getElementById("hdr-sym-name");
+  if (nameEl) nameEl.textContent = inst.symbol;
+
+  if (!q) {
+    document.getElementById("live-price").textContent = "--";
+    document.getElementById("live-change").textContent = "--%";
+    document.getElementById("live-feed-badge").textContent = "WAIT";
+    return;
+  }
+
   const chg = Number(q.change_24h || 0);
   const priceEl = document.getElementById("live-price");
   priceEl.textContent = formatInstrumentPrice(q.price, inst.decimals, inst.isFx);
@@ -371,7 +397,7 @@ function renderBotSnapshot() {
   if (!dashboardData) return;
   renderLiveHeaderPrice();
 
-  const m = dashboardData.market || {};
+  const m = getActiveMarketSnapshot();
   document.getElementById("last-updated-text").textContent = dashboardData.updated_at_tehran || "--";
 
   const biasEl = document.getElementById("htf-bias-badge");
@@ -419,7 +445,8 @@ function renderBotSnapshot() {
   document.getElementById("bot-reason-box").textContent = reasonParts.join(" — ");
 
   renderNews(dashboardData.news || []);
-  renderBotSignals(dashboardData.signals || []);
+  renderBotSignals(getActiveSignals());
+  renderJournal();
   if (typeof window._recalcLot === "function") window._recalcLot();
 }
 
@@ -463,43 +490,122 @@ function renderNews(news) {
     .join("");
 }
 
+function parseSignalEngineLabel(timeframe = "", strategyName = "") {
+  if (timeframe.includes("30M")) return "30M";
+  if (timeframe.includes("15M")) return "15M";
+  if (timeframe.includes("5M")) return "5M";
+  if (timeframe.includes("1H")) return "1H";
+  if (timeframe.includes("2H")) return "2H";
+  return strategyName ? strategyName.slice(0, 14) : "Bot";
+}
+
+function computeAutoSignalTrade(sig, lotSize = selectedLot) {
+  const dec = Number(sig.decimals ?? (sig.symbol === "EUR/USD" || sig.symbol === "GBP/USD" ? 5 : 2));
+  const isFx = sig.symbol === "EUR/USD" || sig.symbol === "GBP/USD" || dec >= 4;
+  const pipSize = isFx ? 0.0001 : 1.0;
+  const entry = Number(sig.entry) || 0;
+  const sl = Number(sig.stop_loss) || 0;
+  const tp = Number(sig.take_profit) || 0;
+  const slPips = Math.abs(entry - sl) / pipSize;
+  const tpPips = Math.abs(tp - entry) / pipSize;
+  const commPips = isFx ? Number(sig.commission_pips ?? 0.6) : 0;
+  const usdPerPip = isFx ? lotSize * 10 : lotSize * 100;
+
+  const autoOut = sig.auto_outcome || "OPEN";
+  const beOut = sig.be_outcome || autoOut;
+  let outcome = "OPEN";
+  let netPips = 0;
+
+  if (autoOut === "TP_HIT") {
+    outcome = "TP";
+    netPips = tpPips - commPips;
+  } else if (autoOut === "SL_HIT") {
+    outcome = "SL";
+    netPips = -slPips - commPips;
+  } else if (beOut === "BE_HIT") {
+    outcome = "BE";
+    netPips = -commPips;
+  }
+
+  const pnlUsd = outcome === "OPEN" ? 0 : netPips * usdPerPip;
+  const numPrefix = sig.signal_num != null ? `#${sig.signal_num} ` : "";
+
+  return {
+    id: `auto_${sig.id}`,
+    signalId: sig.id,
+    symbol: sig.symbol || activeSymbol,
+    isAuto: true,
+    createdAt: sig.timestamp_utc || "",
+    dateLabel: sig.timestamp_tehran || "--",
+    direction: sig.direction || "BUY",
+    engine: parseSignalEngineLabel(sig.timeframe || "", sig.strategy_name || ""),
+    outcome,
+    beOutcome: beOut,
+    pnl: Number(pnlUsd.toFixed(2)),
+    netPips: Number(netPips.toFixed(1)),
+    slPips: Number(slPips.toFixed(1)),
+    tpPips: Number(tpPips.toFixed(1)),
+    note: `${numPrefix}${sig.strategy_name || ""}`.trim(),
+  };
+}
+
+function getMergedJournal(lotSize = selectedLot) {
+  const manual = getJournal().filter((j) => {
+    const jsym = j.symbol || "EUR/USD";
+    return jsym === activeSymbol;
+  });
+  const manualSigIds = new Set(manual.map((j) => j.signalId).filter(Boolean));
+  const autoRows = getActiveSignals()
+    .filter((s) => !manualSigIds.has(s.id))
+    .map((s) => computeAutoSignalTrade(s, lotSize));
+
+  return [...manual, ...autoRows].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+}
+
 function renderBotSignals(signals) {
   const el = document.getElementById("bot-signals-list");
   document.getElementById("signals-count-badge").textContent = String(signals.length);
 
   if (!signals.length) {
-    el.innerHTML = `<div class="muted" style="padding:22px 12px;text-align:center">سیگنال جدیدی ثبت نشده. معاملات شخصی را در تب ژورنال ثبت کنید.</div>`;
+    el.innerHTML = `<div class="muted" style="padding:26px 14px;text-align:center">سیگنال جدیدی برای ${escapeHtml(activeSymbol)} ثبت نشده است.</div>`;
     return;
   }
 
-  const loggedIds = new Set(getJournal().map((j) => j.signalId).filter(Boolean));
+  const manualIds = new Set(getJournal().map((j) => j.signalId).filter(Boolean));
 
   el.innerHTML = signals
-    .map((s) => {
+    .map((s, idx) => {
       const dirTag =
         s.direction === "BUY"
           ? `<span class="tag tag-bull mono">BUY</span>`
           : `<span class="tag tag-bear mono">SELL</span>`;
 
-      let autoTag = "";
-      if (s.auto_outcome === "TP_HIT") autoTag = `<span class="tag tag-bull mono">TP</span>`;
-      if (s.auto_outcome === "SL_HIT") {
-        const peakTxt = s.max_profit_pips > 0 ? ` (+${Number(s.max_profit_pips).toFixed(1)}p)` : "";
-        const beTxt = s.be_outcome === "BE_HIT" ? ` <span class="tag tag-muted mono">BE@1R</span>` : "";
-        autoTag = `<span class="tag tag-bear mono">SL${peakTxt}</span>${beTxt}`;
-      } else if (s.be_outcome === "BE_HIT") {
-        autoTag = `<span class="tag tag-muted mono">BE@1R</span>`;
-      }
-
-      const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";
-      const loggedTag = loggedIds.has(s.id) ? `<span class="tag tag-muted">ثبت‌شده</span>` : "";
-
-      const dec = Number(s.decimals ?? (s.symbol === "EUR/USD" ? 5 : 2));
-      const isFxSig = s.symbol === "EUR/USD" || dec >= 4;
+      const autoTrade = computeAutoSignalTrade(s, selectedLot);
+      const dec = Number(s.decimals ?? (s.symbol === "EUR/USD" || s.symbol === "GBP/USD" ? 5 : 2));
+      const isFxSig = s.symbol === "EUR/USD" || s.symbol === "GBP/USD" || dec >= 4;
       const fmtLvl = (v) => formatInstrumentPrice(v, dec, isFxSig);
 
+      let rowClass = "is-open";
+      let autoPill = `<span class="auto-pill open"><span class="pulse-dot soft"></span> در جریان (رصد خودکار)</span>`;
+      if (s.auto_outcome === "TP_HIT") {
+        rowClass = "is-win";
+        autoPill = `<span class="auto-pill win">🎯 تارگت · <span class="mono">+${autoTrade.netPips.toFixed(1)}p (${formatMoney(autoTrade.pnl)})</span></span>`;
+      } else if (s.auto_outcome === "SL_HIT") {
+        rowClass = "is-loss";
+        const peakTxt = s.max_profit_pips > 0 ? ` · اوج +${Number(s.max_profit_pips).toFixed(1)}p` : "";
+        autoPill = `<span class="auto-pill loss">🛑 استاپ · <span class="mono">${autoTrade.netPips.toFixed(1)}p (${formatMoney(autoTrade.pnl)})</span>${escapeHtml(peakTxt)}</span>`;
+      } else if (s.be_outcome === "BE_HIT") {
+        rowClass = "";
+        autoPill = `<span class="auto-pill be">🛡️ ریسک‌فری (BE)</span>`;
+      }
+
+      const beTag = s.auto_outcome === "SL_HIT" && s.be_outcome === "BE_HIT" ? `<span class="tag tag-accent mono">BE@1R</span>` : "";
+      const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";
+      const manualTag = manualIds.has(s.id) ? `<span class="tag tag-accent">ویرایش دستی</span>` : "";
+      const delayMs = Math.min(idx * 35, 280);
+
       return `
-        <div class="sig-row">
+        <div class="sig-row ${rowClass}" style="animation-delay:${delayMs}ms">
           <div class="sig-top">
             <div class="row-xs">
               ${numTag}
@@ -507,8 +613,8 @@ function renderBotSignals(signals) {
               <strong style="font-size:12px">${escapeHtml(s.strategy_name)}</strong>
             </div>
             <div class="row-xs">
-              ${autoTag}
-              ${loggedTag}
+              ${beTag}
+              ${manualTag}
               <span class="muted mono">${escapeHtml(s.timestamp_tehran)}</span>
             </div>
           </div>
@@ -518,24 +624,23 @@ function renderBotSignals(signals) {
             <div><span class="muted">TP</span><span class="text-bull">${escapeHtml(fmtLvl(s.take_profit))}</span></div>
             <div><span class="muted">R:R</span><span>1:${escapeHtml(s.rr_ratio)}</span></div>
           </div>
-          <div class="sig-act-row">
-            <button class="mini-act w" data-sig-action="TP" data-sig-id="${escapeHtml(s.id)}">تارگت</button>
-            <button class="mini-act l" data-sig-action="SL" data-sig-id="${escapeHtml(s.id)}">استاپ</button>
-            <button class="mini-act w" data-sig-action="MANUAL_PROFIT" data-sig-id="${escapeHtml(s.id)}">+ سود دستی</button>
-            <button class="mini-act l" data-sig-action="MANUAL_LOSS" data-sig-id="${escapeHtml(s.id)}">- ضرر دستی</button>
-            <button class="mini-act n" data-sig-action="BE" data-sig-id="${escapeHtml(s.id)}">BE</button>
+          <div class="sig-foot-auto">
+            ${autoPill}
+            <button class="mini-act" data-sig-edit="${escapeHtml(s.id)}" title="تغییر دستی در ژورنال">ویرایش</button>
           </div>
         </div>
       `;
     })
     .join("");
 
-  el.querySelectorAll("[data-sig-action]").forEach((btn) => {
+  el.querySelectorAll("[data-sig-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const sigId = btn.getAttribute("data-sig-id");
-      const action = btn.getAttribute("data-sig-action");
+      const sigId = btn.getAttribute("data-sig-edit");
       const sig = signals.find((x) => x.id === sigId);
-      if (sig) handleSignalQuickAction(sig, action);
+      if (sig) {
+        const defaultAct = sig.auto_outcome === "TP_HIT" ? "TP" : sig.auto_outcome === "SL_HIT" ? "SL" : "TP";
+        handleSignalQuickAction(sig, defaultAct);
+      }
     });
   });
 }
@@ -592,7 +697,9 @@ function handleSignalQuickAction(sig, action) {
 // ─── Journal Analytics & Equity Curve ───────────────────────────────────────
 
 function computeJournalStats(journal) {
-  const total = journal.length;
+  const closedTrades = journal.filter((t) => t.outcome !== "OPEN");
+  const openCount = journal.length - closedTrades.length;
+  const total = closedTrades.length;
   let wins = 0;
   let losses = 0;
   let bes = 0;
@@ -602,7 +709,7 @@ function computeJournalStats(journal) {
   let curStreak = 0;
   const byEngine = {};
 
-  const chrono = [...journal].sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+  const chrono = [...closedTrades].sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
   const equityPoints = [0];
 
   chrono.forEach((t) => {
@@ -644,6 +751,7 @@ function computeJournalStats(journal) {
 
   return {
     total,
+    openCount,
     wins,
     losses,
     bes,
@@ -668,8 +776,8 @@ function renderEquityCurve(points) {
 
   const ctx = canvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
-  const width = Math.max(240, parentWidth - 28);
-  const height = 165;
+  const width = Math.max(240, parentWidth - 32);
+  const height = 170;
   canvas.width = width * dpr;
   canvas.height = height * dpr;
   canvas.style.width = `${width}px`;
@@ -678,15 +786,15 @@ function renderEquityCurve(points) {
   ctx.clearRect(0, 0, width, height);
 
   if (!points || points.length < 2) {
-    ctx.fillStyle = "#76808f";
+    ctx.fillStyle = "#8a9bb0";
     ctx.font = "12px Vazirmatn, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("پس از ثبت اولین معامله، نمودار رشد سرمایه اینجا رسم می‌شود.", width / 2, height / 2);
+    ctx.fillText("پس از بسته شدن اولین سیگنال، نمودار رشد سرمایه خودکار رسم می‌شود.", width / 2, height / 2);
     return;
   }
 
-  const padX = 12;
-  const padY = 16;
+  const padX = 14;
+  const padY = 18;
   const minVal = Math.min(...points, 0);
   const maxVal = Math.max(...points, 0);
   const span = maxVal - minVal || 1;
@@ -695,7 +803,7 @@ function renderEquityCurve(points) {
   const toY = (v) => height - padY - ((v - minVal) / span) * (height - padY * 2);
 
   const zeroY = toY(0);
-  ctx.strokeStyle = "#1b2029";
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
   ctx.setLineDash([4, 4]);
   ctx.beginPath();
   ctx.moveTo(padX, zeroY);
@@ -704,42 +812,51 @@ function renderEquityCurve(points) {
   ctx.setLineDash([]);
 
   const lastVal = points[points.length - 1];
-  const lineColor = lastVal >= 0 ? "#0ecb81" : "#f6465d";
+  const lineColor = lastVal >= 0 ? "#34d399" : "#fb7185";
 
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, lastVal >= 0 ? "rgba(14,203,129,0.22)" : "rgba(246,70,93,0.22)");
-  grad.addColorStop(1, "rgba(5,6,8,0)");
+  grad.addColorStop(0, lastVal >= 0 ? "rgba(52, 211, 153, 0.25)" : "rgba(251, 113, 133, 0.24)");
+  grad.addColorStop(1, "rgba(10, 16, 23, 0)");
+
+  const coords = points.map((v, i) => ({ x: toX(i), y: toY(v), v }));
 
   ctx.beginPath();
-  points.forEach((v, i) => {
-    const x = toX(i);
-    const y = toY(v);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
+  ctx.moveTo(coords[0].x, coords[0].y);
+  for (let i = 1; i < coords.length; i++) {
+    const prev = coords[i - 1];
+    const curr = coords[i];
+    const midX = (prev.x + curr.x) / 2;
+    const midY = (prev.y + curr.y) / 2;
+    ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
+    if (i === coords.length - 1) ctx.lineTo(curr.x, curr.y);
+  }
   ctx.strokeStyle = lineColor;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   ctx.stroke();
 
-  ctx.lineTo(toX(points.length - 1), height - padY);
-  ctx.lineTo(toX(0), height - padY);
+  ctx.lineTo(coords[coords.length - 1].x, height - padY);
+  ctx.lineTo(coords[0].x, height - padY);
   ctx.closePath();
   ctx.fillStyle = grad;
   ctx.fill();
 
-  points.forEach((v, i) => {
+  coords.forEach((pt, i) => {
     if (i === 0) return;
+    const up = pt.v >= coords[i - 1].v;
     ctx.beginPath();
-    ctx.arc(toX(i), toY(v), 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = v >= points[i - 1] ? "#0ecb81" : "#f6465d";
+    ctx.arc(pt.x, pt.y, i === coords.length - 1 ? 4 : 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = up ? "#34d399" : "#fb7185";
     ctx.fill();
   });
 }
 
 function outcomeTag(outcome) {
   switch (outcome) {
-    case "TP": return `<span class="tag tag-bull">TP</span>`;
-    case "SL": return `<span class="tag tag-bear">SL</span>`;
+    case "TP": return `<span class="tag tag-bull">تارگت (TP)</span>`;
+    case "SL": return `<span class="tag tag-bear">استاپ (SL)</span>`;
+    case "OPEN": return `<span class="tag tag-accent">در جریان</span>`;
     case "MANUAL_PROFIT": return `<span class="tag tag-bull">سود دستی</span>`;
     case "MANUAL_LOSS": return `<span class="tag tag-bear">ضرر دستی</span>`;
     case "BE": return `<span class="tag tag-muted">BE</span>`;
@@ -748,8 +865,8 @@ function outcomeTag(outcome) {
 }
 
 function renderJournal() {
-  const journal = getJournal();
-  const stats = computeJournalStats(journal);
+  const merged = getMergedJournal(selectedLot);
+  const stats = computeJournalStats(merged);
 
   const wrEl = document.getElementById("kpi-winrate");
   wrEl.textContent = `${stats.winRate.toFixed(1)}%`;
@@ -765,7 +882,8 @@ function renderJournal() {
   document.getElementById("kpi-avg-rr").textContent = `Avg +$${stats.avgWin.toFixed(1)} / -$${stats.avgLoss.toFixed(1)}`;
 
   document.getElementById("kpi-total").textContent = String(stats.total);
-  document.getElementById("kpi-streak").textContent = `Streak: ${stats.maxStreak}`;
+  document.getElementById("kpi-streak").textContent =
+    stats.openCount > 0 ? `Streak: ${stats.maxStreak} · ${stats.openCount} باز` : `Streak: ${stats.maxStreak}`;
 
   renderEquityCurve(stats.equityPoints);
 
@@ -789,30 +907,36 @@ function renderJournal() {
       .join("");
   }
 
-  const filtered = journal.filter((t) => {
+  const filtered = merged.filter((t) => {
     const pnl = Number(t.pnl) || 0;
-    if (currentFilter === "WIN") return pnl > 0 || t.outcome === "TP" || t.outcome === "MANUAL_PROFIT";
-    if (currentFilter === "LOSS") return pnl < 0 || t.outcome === "SL" || t.outcome === "MANUAL_LOSS";
+    if (currentFilter === "OPEN") return t.outcome === "OPEN";
+    if (currentFilter === "WIN") return t.outcome !== "OPEN" && (pnl > 0 || t.outcome === "TP" || t.outcome === "MANUAL_PROFIT");
+    if (currentFilter === "LOSS") return t.outcome !== "OPEN" && (pnl < 0 || t.outcome === "SL" || t.outcome === "MANUAL_LOSS");
     return true;
   });
 
   const tbody = document.getElementById("journal-tbody");
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">معامله‌ای ثبت نشده است.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">معامله‌ای برای این فیلتر ثبت نشده است.</td></tr>`;
   } else {
     tbody.innerHTML = filtered
       .map((t) => {
         const pnl = Number(t.pnl) || 0;
         const dirTag = t.direction === "BUY" ? `<span class="text-bull">BUY</span>` : `<span class="text-bear">SELL</span>`;
+        const pnlTxt = t.outcome === "OPEN" ? `<span class="muted">در جریان</span>` : formatMoney(pnl);
+        const srcBadge = t.isAuto ? `<span class="tag tag-muted">خودکار</span>` : `<span class="tag tag-accent">دستی</span>`;
+        const actionCol = t.isAuto
+          ? srcBadge
+          : `<button class="btn-ghost danger" data-del-trade="${escapeHtml(t.id)}">حذف</button>`;
         return `
           <tr>
             <td class="mono muted">${escapeHtml(t.dateLabel)}</td>
             <td class="mono">${dirTag}</td>
             <td class="mono">${escapeHtml(t.engine)}</td>
             <td>${outcomeTag(t.outcome)}</td>
-            <td class="mono ${pnl > 0 ? "text-bull" : pnl < 0 ? "text-bear" : ""}">${formatMoney(pnl)}</td>
+            <td class="mono ${t.outcome === "OPEN" ? "" : (pnl > 0 ? "text-bull" : pnl < 0 ? "text-bear" : "")}">${pnlTxt}</td>
             <td title="${escapeHtml(t.note)}">${escapeHtml((t.note || "-").slice(0, 28))}</td>
-            <td><button class="btn-ghost danger" data-del-trade="${escapeHtml(t.id)}">حذف</button></td>
+            <td>${actionCol}</td>
           </tr>
         `;
       })
@@ -823,7 +947,7 @@ function renderJournal() {
         const id = btn.getAttribute("data-del-trade");
         saveJournal(getJournal().filter((x) => x.id !== id));
         renderJournal();
-        if (dashboardData) renderBotSignals(dashboardData.signals || []);
+        renderBotSignals(getActiveSignals());
       });
     });
   }
@@ -862,6 +986,7 @@ function setupTradeForm() {
     const entry = {
       id: `tr_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
       signalId: document.getElementById("tf-signal-id").value || null,
+      symbol: activeSymbol,
       createdAt: now.toISOString(),
       dateLabel: now.toLocaleString("fa-IR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
       direction: document.getElementById("tf-direction").value,
@@ -871,7 +996,7 @@ function setupTradeForm() {
       note: document.getElementById("tf-note").value.trim(),
     };
 
-    const journal = getJournal();
+    const journal = getJournal().filter((x) => !entry.signalId || x.signalId !== entry.signalId);
     journal.unshift(entry);
     saveJournal(journal);
 
@@ -880,7 +1005,7 @@ function setupTradeForm() {
     setDirectionState("BUY");
     setOutcomeState("TP");
     renderJournal();
-    if (dashboardData) renderBotSignals(dashboardData.signals || []);
+    renderBotSignals(getActiveSignals());
   });
 
   document.querySelectorAll("#journal-filter-btns .tf-item").forEach((btn) => {
@@ -983,10 +1108,10 @@ function setupLotCalculator() {
 
 function buildLiveAiContext() {
   const q = getEffectiveMarketPrice();
-  const m = dashboardData?.market || {};
-  const stats = computeJournalStats(getJournal());
+  const m = getActiveMarketSnapshot();
+  const stats = computeJournalStats(getMergedJournal(selectedLot));
   const todayNews = (dashboardData?.news || []).filter((n) => n.is_today);
-  const recentSignals = (dashboardData?.signals || []).slice(0, 5);
+  const recentSignals = getActiveSignals().slice(0, 5);
 
   const inst = getActiveInstrument();
   return `تو دستیار تریدر فارکس (${inst.symbol}) هستی. به فارسی دقیق، کوتاه و بدون حاشیه جواب بده. فقط به اعداد واقعی زیر استناد کن:
@@ -1202,8 +1327,39 @@ function initDashboard() {
   if (initialized) return;
   initialized = true;
 
+  const s = getSettings();
+  selectedLot = s.defaultLot || 0.03;
+
   setupNavigationAndRail();
   renderTradingView("15");
+
+  document.querySelectorAll("#sym-switcher .sym-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextSym = btn.getAttribute("data-sym");
+      if (!nextSym || nextSym === activeSymbol) return;
+      activeSymbol = nextSym;
+      liveBrowserQuote = null;
+      document.querySelectorAll("#sym-switcher .sym-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderTradingView(currentChartTf);
+      renderBotSnapshot();
+      fetchLiveBrowserPrice();
+    });
+  });
+
+  document.querySelectorAll("#lot-switcher .lot-pill").forEach((btn) => {
+    const lotVal = Number(btn.getAttribute("data-lot"));
+    btn.classList.toggle("active", Math.abs(lotVal - selectedLot) < 1e-6);
+    btn.addEventListener("click", () => {
+      selectedLot = Number(btn.getAttribute("data-lot")) || 0.03;
+      document.querySelectorAll("#lot-switcher .lot-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const cur = getSettings();
+      saveSettings({ ...cur, defaultLot: selectedLot });
+      renderBotSignals(getActiveSignals());
+      renderJournal();
+    });
+  });
 
   document.querySelectorAll("#tv-tf-buttons .tf-item").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1219,12 +1375,15 @@ function initDashboard() {
   setupSettingsModal();
   renderJournal();
 
-  const s = getSettings();
   if (s.aiKey) {
     document.getElementById("ai-provider-label").textContent = `${s.aiProvider.toUpperCase()} • LIVE DATA`;
   }
 
-  document.getElementById("btn-refresh").addEventListener("click", () => {
+  const refreshBtn = document.getElementById("btn-refresh");
+  refreshBtn.addEventListener("click", () => {
+    refreshBtn.classList.remove("spinning");
+    void refreshBtn.offsetWidth;
+    refreshBtn.classList.add("spinning");
     fetchBotData();
     fetchLiveBrowserPrice();
   });
