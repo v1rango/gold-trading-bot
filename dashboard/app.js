@@ -116,6 +116,10 @@ const PROVIDER_DEFAULTS = {
 
 let dashboardData = null;
 let liveBrowserQuote = null;
+let prevBrowserPrice = null;
+let knownSignalIds = new Set();
+let zenMode = false;
+let signalRailFilter = "ALL";
 let currentFilter = "ALL";
 let currentChartTf = "15";
 let activeView = "terminal";
@@ -359,30 +363,54 @@ function renderTradingView(tf = currentChartTf) {
     hide_legend: false,
     save_image: false,
     container_id: "tv-chart-container",
-    backgroundColor: "#0a1017",
-    gridColor: "rgba(148, 163, 184, 0.08)",
+    backgroundColor: "#06070A",
+    gridColor: "rgba(255, 255, 255, 0.04)",
     overrides: {
-      "paneProperties.background": "#0a1017",
+      "paneProperties.background": "#06070A",
       "paneProperties.backgroundType": "solid",
-      "paneProperties.vertGridProperties.color": "rgba(148, 163, 184, 0.08)",
-      "paneProperties.horzGridProperties.color": "rgba(148, 163, 184, 0.08)",
-      "mainSeriesProperties.candleStyle.upColor": "#34d399",
-      "mainSeriesProperties.candleStyle.downColor": "#fb7185",
-      "mainSeriesProperties.candleStyle.borderUpColor": "#34d399",
-      "mainSeriesProperties.candleStyle.borderDownColor": "#fb7185",
-      "mainSeriesProperties.candleStyle.wickUpColor": "#34d399",
-      "mainSeriesProperties.candleStyle.wickDownColor": "#fb7185",
+      "paneProperties.vertGridProperties.color": "rgba(255, 255, 255, 0.04)",
+      "paneProperties.horzGridProperties.color": "rgba(255, 255, 255, 0.04)",
+      "mainSeriesProperties.candleStyle.upColor": "#00E599",
+      "mainSeriesProperties.candleStyle.downColor": "#FF4D6A",
+      "mainSeriesProperties.candleStyle.borderUpColor": "#00E599",
+      "mainSeriesProperties.candleStyle.borderDownColor": "#FF4D6A",
+      "mainSeriesProperties.candleStyle.wickUpColor": "#00E599",
+      "mainSeriesProperties.candleStyle.wickDownColor": "#FF4D6A",
     },
   });
 }
 
 // ─── Data Fetching & Rendering ──────────────────────────────────────────────
 
+function pulseAiForNewSignals(data) {
+  const allSigs = [
+    ...(data?.signals || []),
+    ...(data?.gbpusd_signals || []),
+    ...(data?.us30_signals || []),
+    ...(data?.btcusd_signals || []),
+  ];
+  const nextIds = new Set(allSigs.map((s) => s.id).filter(Boolean));
+  if (knownSignalIds.size > 0) {
+    const hasNew = [...nextIds].some((id) => !knownSignalIds.has(id));
+    if (hasNew) {
+      const fab = document.getElementById("ai-fab");
+      if (fab) {
+        fab.classList.remove("has-new-signal");
+        void fab.offsetWidth;
+        fab.classList.add("has-new-signal");
+        setTimeout(() => fab.classList.remove("has-new-signal"), 3000);
+      }
+    }
+  }
+  knownSignalIds = nextIds;
+}
+
 async function fetchBotData() {
   try {
     const res = await fetch(`data/dashboard_data.json?t=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     dashboardData = await res.json();
+    pulseAiForNewSignals(dashboardData);
     renderBotSnapshot();
   } catch (err) {
     console.warn("Could not load dashboard_data.json:", err);
@@ -447,14 +475,31 @@ function renderLiveHeaderPrice() {
 
   const chg = Number(q.change_24h || 0);
   const priceEl = document.getElementById("live-price");
+  const nextPrice = Number(q.price);
+  const prevPrice = prevBrowserPrice;
+  prevBrowserPrice = Number.isFinite(nextPrice) ? nextPrice : prevBrowserPrice;
+
   priceEl.textContent = formatInstrumentPrice(q.price, inst.decimals, inst.isFx, inst.pricePrefix);
   priceEl.className = `mono ticker-val ${chg >= 0 ? "text-bull" : "text-bear"}`;
+  if (prevPrice !== null && Number.isFinite(nextPrice) && Math.abs(nextPrice - prevPrice) > 1e-8) {
+    void priceEl.offsetWidth;
+    priceEl.classList.add(nextPrice > prevPrice ? "flash-up" : "flash-down");
+  }
 
   const chgEl = document.getElementById("live-change");
   chgEl.textContent = `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`;
   chgEl.className = `mono ticker-chg ${chg >= 0 ? "text-bull" : "text-bear"}`;
 
   document.getElementById("live-feed-badge").textContent = q.source;
+  updateLiveSignalProgressBars(nextPrice);
+}
+
+function updateMarketAmbientGlow(bias = "NEUTRAL") {
+  const glow = document.getElementById("market-ambient-glow");
+  if (!glow) return;
+  glow.className = `ambient-glow ${
+    bias === "BULLISH" ? "glow-bull" : bias === "BEARISH" ? "glow-bear" : "glow-neutral"
+  }`;
 }
 
 function renderBotSnapshot() {
@@ -469,6 +514,7 @@ function renderBotSnapshot() {
   biasEl.textContent =
     bias === "BULLISH" ? "MACRO BULL" : bias === "BEARISH" ? "MACRO BEAR" : "MACRO NEUTRAL";
   biasEl.className = `mono bias-ind ${bias === "BULLISH" ? "text-bull" : bias === "BEARISH" ? "text-bear" : "muted"}`;
+  updateMarketAmbientGlow(bias);
 
   const inst = getActiveInstrument();
   const fp = (v) => (v != null ? formatInstrumentPrice(v, inst.decimals, inst.isFx, inst.pricePrefix) : "--");
@@ -636,23 +682,76 @@ function getMergedJournal(lotSize = selectedLot) {
   return [...manual, ...autoRows].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 }
 
+function computeSignalProgress(sig, livePx) {
+  const sl = Number(sig.stop_loss);
+  const tp = Number(sig.take_profit);
+  const px = Number(livePx);
+  if (!Number.isFinite(sl) || !Number.isFinite(tp) || !Number.isFinite(px) || sl === tp) {
+    return null;
+  }
+  const span = Math.abs(tp - sl);
+  const distFromSl = sig.direction === "SELL" ? (sl - px) : (px - sl);
+  const pct = Math.max(0, Math.min(100, (distFromSl / span) * 100));
+  return {
+    pct,
+    towardsTp: sig.direction === "SELL" ? px <= Number(sig.entry) : px >= Number(sig.entry),
+  };
+}
+
+function updateLiveSignalProgressBars(livePx) {
+  if (!Number.isFinite(livePx)) return;
+  const sigs = getActiveSignals();
+  document.querySelectorAll("[data-prog-sig]").forEach((wrap) => {
+    const id = wrap.getAttribute("data-prog-sig");
+    const sig = sigs.find((s) => s.id === id);
+    if (!sig) return;
+    const prog = computeSignalProgress(sig, livePx);
+    if (!prog) return;
+    const fill = wrap.querySelector(".sl-tp-fill");
+    const thumb = wrap.querySelector(".sl-tp-thumb");
+    const lbl = wrap.querySelector(".sl-tp-pct");
+    if (fill) fill.style.width = `${prog.pct.toFixed(1)}%`;
+    if (thumb) {
+      thumb.style.left = `${prog.pct.toFixed(1)}%`;
+      thumb.style.borderColor = prog.towardsTp ? "#00E599" : "#FF4D6A";
+    }
+    if (lbl) lbl.textContent = `${prog.pct.toFixed(0)}% به TP`;
+  });
+}
+
 function renderBotSignals(signals) {
   const el = document.getElementById("bot-signals-list");
   document.getElementById("signals-count-badge").textContent = String(signals.length);
 
-  if (!signals.length) {
-    el.innerHTML = `<div class="muted" style="padding:26px 14px;text-align:center">سیگنال جدیدی برای ${escapeHtml(activeSymbol)} ثبت نشده است.</div>`;
+  const visibleSignals = signals.filter((s) => {
+    const isClosed = s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT";
+    if (signalRailFilter === "OPEN") return !isClosed;
+    if (signalRailFilter === "CLOSED") return isClosed;
+    return true;
+  });
+
+  if (!visibleSignals.length) {
+    el.innerHTML = `<div class="muted" style="padding:26px 14px;text-align:center">${
+      signals.length
+        ? "سیگنالی مطابق فیلتر فعلی در این نماد وجود ندارد."
+        : `سیگنال جدیدی برای ${escapeHtml(activeSymbol)} ثبت نشده است.`
+    }</div>`;
     return;
   }
 
   const manualIds = new Set(getJournal().map((j) => j.signalId).filter(Boolean));
+  const latestOpenId = (signals.find((x) => !x.auto_outcome || x.auto_outcome === "OPEN") || {}).id || null;
+  const livePx = getEffectiveMarketPrice()?.price;
 
-  el.innerHTML = signals
+  el.innerHTML = visibleSignals
     .map((s, idx) => {
+      const isClosed = s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT";
+      const isLatestActive = !isClosed && s.id === latestOpenId;
+      const radarDot = !isClosed ? `<span class="radar-dot ${s.direction === "SELL" ? "bear" : ""}" aria-hidden="true"></span>` : "";
       const dirTag =
         s.direction === "BUY"
-          ? `<span class="tag tag-bull mono">BUY</span>`
-          : `<span class="tag tag-bear mono">SELL</span>`;
+          ? `<span class="tag tag-bull mono">${radarDot}BUY</span>`
+          : `<span class="tag tag-bear mono">${radarDot}SELL</span>`;
 
       const autoTrade = computeAutoSignalTrade(s, selectedLot);
       const sigCfg = getInstrumentConfig(s.symbol || activeSymbol);
@@ -661,7 +760,7 @@ function renderBotSignals(signals) {
       const uLbl = autoTrade.unitLabel;
       const peakVal = Number(s.max_profit_pips ?? s.max_profit_pts ?? 0);
 
-      let rowClass = "is-open";
+      let rowClass = isLatestActive ? "is-open is-latest-active" : "is-open";
       let statusTopTag = "";
       let autoPill = `<span class="auto-pill open"><span class="pulse-dot soft"></span> در جریان (رصد خودکار)</span>`;
       if (s.auto_outcome === "TP_HIT") {
@@ -680,9 +779,29 @@ function renderBotSignals(signals) {
         const signedU = `${autoTrade.netPips >= 0 ? "+" : ""}${autoTrade.netPips.toFixed(1)}${uLbl}`;
         autoPill = `<span class="auto-pill ${isPos ? "win" : "loss"}">⏱ خروج ساعتی · <span class="mono">${signedU} (${formatMoney(autoTrade.pnl)})</span></span>`;
       } else if (s.be_outcome === "BE_HIT") {
-        rowClass = "";
+        rowClass = isLatestActive ? "is-open is-latest-active" : "is-open";
         statusTopTag = `<span class="tag tag-muted">ریسک‌فری</span>`;
         autoPill = `<span class="auto-pill be">🛡️ سیگنال ریسک‌فری شد (BE)</span>`;
+      }
+
+      let progressBarHtml = "";
+      if (!isClosed) {
+        const prog = livePx != null ? computeSignalProgress(s, livePx) : null;
+        const pct = prog ? prog.pct : 50;
+        const thumbColor = prog && !prog.towardsTp ? "#FF4D6A" : "#00E599";
+        const pctLbl = prog ? `${prog.pct.toFixed(0)}% به TP` : "در حال رصد";
+        progressBarHtml = `
+          <div class="sl-tp-wrap" data-prog-sig="${escapeHtml(s.id)}">
+            <div class="sl-tp-meta mono">
+              <span class="text-bear">SL ${escapeHtml(fmtLvl(s.stop_loss))}</span>
+              <span class="sl-tp-pct">${pctLbl}</span>
+              <span class="text-bull">TP ${escapeHtml(fmtLvl(s.take_profit))}</span>
+            </div>
+            <div class="sl-tp-track">
+              <div class="sl-tp-fill" style="width:${pct.toFixed(1)}%"></div>
+              <div class="sl-tp-thumb" style="left:${pct.toFixed(1)}%;border-color:${thumbColor}"></div>
+            </div>
+          </div>`;
       }
 
       const beTag = s.auto_outcome === "SL_HIT" && s.be_outcome === "BE_HIT" ? `<span class="tag tag-accent mono">BE@1R</span>` : "";
@@ -711,6 +830,7 @@ function renderBotSignals(signals) {
             <div><span class="muted">TP</span><span class="text-bull">${escapeHtml(fmtLvl(s.take_profit))}</span></div>
             <div><span class="muted">R:R</span><span>1:${escapeHtml(s.rr_ratio)}</span></div>
           </div>
+          ${progressBarHtml}
           <div class="sig-foot-auto">
             ${autoPill}
             <button class="mini-act" data-sig-edit="${escapeHtml(s.id)}" title="تغییر دستی در ژورنال">ویرایش</button>
@@ -899,11 +1019,11 @@ function renderEquityCurve(points) {
   ctx.setLineDash([]);
 
   const lastVal = points[points.length - 1];
-  const lineColor = lastVal >= 0 ? "#34d399" : "#fb7185";
+  const lineColor = lastVal >= 0 ? "#00E599" : "#FF4D6A";
 
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, lastVal >= 0 ? "rgba(52, 211, 153, 0.25)" : "rgba(251, 113, 133, 0.24)");
-  grad.addColorStop(1, "rgba(10, 16, 23, 0)");
+  grad.addColorStop(0, lastVal >= 0 ? "rgba(0, 229, 153, 0.24)" : "rgba(255, 77, 106, 0.24)");
+  grad.addColorStop(1, "rgba(6, 7, 10, 0)");
 
   const coords = points.map((v, i) => ({ x: toX(i), y: toY(v), v }));
 
@@ -934,7 +1054,7 @@ function renderEquityCurve(points) {
     const up = pt.v >= coords[i - 1].v;
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, i === coords.length - 1 ? 4 : 2.6, 0, Math.PI * 2);
-    ctx.fillStyle = up ? "#34d399" : "#fb7185";
+    ctx.fillStyle = up ? "#00E599" : "#FF4D6A";
     ctx.fill();
   });
 }
@@ -960,10 +1080,36 @@ function renderJournal() {
   wrEl.className = `mono tel-val ${stats.winRate >= 50 ? "text-bull" : stats.total ? "text-bear" : ""}`;
   document.getElementById("kpi-record").textContent = `${stats.wins}W / ${stats.losses}L / ${stats.bes}BE`;
 
+  const wrArc = document.getElementById("kpi-wr-arc");
+  if (wrArc) {
+    const circ = 75.4;
+    const ratio = Math.max(0, Math.min(100, stats.winRate)) / 100;
+    wrArc.style.strokeDashoffset = String((circ * (1 - ratio)).toFixed(2));
+    wrArc.style.stroke = stats.winRate >= 50 || !stats.total ? "var(--bull)" : "var(--bear)";
+  }
+
   const pnlEl = document.getElementById("kpi-pnl");
   pnlEl.textContent = formatMoney(stats.netPnl);
   pnlEl.className = `mono tel-val ${stats.netPnl > 0 ? "text-bull" : stats.netPnl < 0 ? "text-bear" : ""}`;
   document.getElementById("kpi-gross").textContent = `+$${stats.grossProfit.toFixed(1)} / -$${stats.grossLoss.toFixed(1)}`;
+
+  const sparkSvg = document.getElementById("kpi-pnl-spark");
+  const sparkLine = document.getElementById("kpi-pnl-line");
+  if (sparkSvg && sparkLine) {
+    const pts = stats.equityPoints.length >= 2 ? stats.equityPoints : [0, 0];
+    const minP = Math.min(...pts, 0);
+    const maxP = Math.max(...pts, 0);
+    const spanP = maxP - minP || 1;
+    const mapped = pts
+      .map((v, i) => {
+        const x = (i / (pts.length - 1)) * 68;
+        const y = 20 - ((v - minP) / spanP) * 18;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+    sparkLine.setAttribute("points", mapped);
+    sparkSvg.style.color = stats.netPnl >= 0 ? "var(--bull)" : "var(--bear)";
+  }
 
   document.getElementById("kpi-pf").textContent = stats.profitFactor >= 99 ? "∞" : stats.profitFactor.toFixed(2);
   document.getElementById("kpi-avg-rr").textContent = `Avg +$${stats.avgWin.toFixed(1)} / -$${stats.avgLoss.toFixed(1)}`;
@@ -1408,6 +1554,166 @@ function setupSettingsModal() {
   });
 }
 
+// ─── Workspace UX (Symbol Switcher, Zen Mode, Command Palette) ───────────────
+
+function selectActiveSymbol(nextSym) {
+  if (!nextSym || nextSym === activeSymbol) return;
+  activeSymbol = nextSym;
+  liveBrowserQuote = null;
+  prevBrowserPrice = null;
+  document.querySelectorAll("#sym-switcher .sym-pill").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-sym") === nextSym);
+  });
+  renderTradingView(currentChartTf);
+  renderBotSnapshot();
+  fetchLiveBrowserPrice();
+}
+
+function toggleZenMode(forceState) {
+  zenMode = typeof forceState === "boolean" ? forceState : !zenMode;
+  document.body.classList.toggle("zen-mode", zenMode);
+  const btn = document.getElementById("btn-zen-mode");
+  if (btn) btn.classList.toggle("is-active", zenMode);
+  if (activeView !== "terminal" && zenMode) {
+    switchView("terminal");
+  }
+  setTimeout(() => window.dispatchEvent(new Event("resize")), 350);
+}
+
+function setSignalRailFilter(mode) {
+  signalRailFilter = mode;
+  switchView("terminal");
+  document.querySelector('#rail-tabs [data-rail="signals"]')?.click();
+  renderBotSignals(getActiveSignals());
+}
+
+function setJournalFilter(filterName) {
+  currentFilter = filterName;
+  document.querySelectorAll("#journal-filter-btns .tf-item").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-filter") === filterName);
+  });
+  switchView("journal");
+}
+
+function setupCommandPalette() {
+  const mask = document.getElementById("cmd-palette");
+  const input = document.getElementById("cmd-input");
+  const list = document.getElementById("cmd-list");
+  if (!mask || !input || !list) return;
+
+  const commands = [
+    { label: "تغییر نماد به EUR/USD", meta: "Symbol", kw: "eurusd یورو", run: () => selectActiveSymbol("EUR/USD") },
+    { label: "تغییر نماد به GBP/USD (زن خیانتکار)", meta: "Symbol", kw: "gbpusd پوند", run: () => selectActiveSymbol("GBP/USD") },
+    { label: "تغییر نماد به US30 (داو جونز)", meta: "Symbol", kw: "us30 dow داوجونز", run: () => selectActiveSymbol("US30") },
+    { label: "تغییر نماد به BTCUSD (بیت‌کوین)", meta: "Symbol", kw: "btcusd bitcoin بیتکوین", run: () => selectActiveSymbol("BTCUSD") },
+    { label: "نمایش چارت و سیگنال‌ها", meta: "View", kw: "terminal chart چارت سیگنال", run: () => switchView("terminal") },
+    { label: "ورود به بخش ژورنال و وین‌ریت", meta: "View", kw: "journal ژورنال وینریت", run: () => switchView("journal") },
+    { label: "فیلتر سیگنال‌ها: فقط سیگنال‌های فعال", meta: "Signals", kw: "signal open فعال باز", run: () => setSignalRailFilter("OPEN") },
+    { label: "فیلتر سیگنال‌ها: سیگنال‌های بسته‌شده", meta: "Signals", kw: "signal closed تارگت استاپ بسته", run: () => setSignalRailFilter("CLOSED") },
+    { label: "فیلتر سیگنال‌ها: همه سیگنال‌ها", meta: "Signals", kw: "signal all همه سیگنال", run: () => setSignalRailFilter("ALL") },
+    { label: "فیلتر ژورنال: فقط معاملات سود", meta: "Journal", kw: "win سود تارگت", run: () => setJournalFilter("WIN") },
+    { label: "فیلتر ژورنال: فقط معاملات ضرر", meta: "Filter", kw: "loss ضرر استاپ", run: () => setJournalFilter("LOSS") },
+    { label: "فیلتر ژورنال: معاملات در جریان", meta: "Filter", kw: "open باز جریان", run: () => setJournalFilter("OPEN") },
+    { label: "فیلتر ژورنال: نمایش همه معاملات", meta: "Filter", kw: "all همه", run: () => setJournalFilter("ALL") },
+    { label: "تغییر حالت تمرکز (Zen Mode)", meta: "Shortcut: Z", kw: "zen focus تمام صفحه تمرکز", run: () => toggleZenMode() },
+    { label: "باز کردن دستیار هوشمند AI", meta: "AI", kw: "ai دستیار چت", run: () => document.getElementById("ai-fab")?.click() },
+    { label: "بروزرسانی لحظه‌ای قیمت و سیگنال", meta: "Action", kw: "refresh آپدیت بروزرسانی", run: () => document.getElementById("btn-refresh")?.click() },
+    { label: "باز کردن تنظیمات", meta: "Settings", kw: "settings تنظیمات api", run: () => openSettingsModal() },
+  ];
+
+  let selectedIdx = 0;
+  let visibleCmds = commands;
+
+  const renderCmds = (q = "") => {
+    const query = q.trim().toLowerCase();
+    visibleCmds = query
+      ? commands.filter((c) => `${c.label} ${c.meta} ${c.kw}`.toLowerCase().includes(query))
+      : commands;
+    if (selectedIdx >= visibleCmds.length) selectedIdx = Math.max(0, visibleCmds.length - 1);
+
+    if (!visibleCmds.length) {
+      list.innerHTML = `<div class="muted" style="padding:14px;text-align:center">فرمانی پیدا نشد.</div>`;
+      return;
+    }
+    list.innerHTML = visibleCmds
+      .map((c, idx) => `
+        <button type="button" class="cmd-item ${idx === selectedIdx ? "selected" : ""}" data-cmd-idx="${idx}">
+          <span>${escapeHtml(c.label)}</span>
+          <span class="mono cmd-meta">${escapeHtml(c.meta)}</span>
+        </button>
+      `)
+      .join("");
+
+    list.querySelectorAll("[data-cmd-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-cmd-idx"));
+        closePalette();
+        visibleCmds[idx]?.run();
+      });
+    });
+  };
+
+  const openPalette = () => {
+    mask.classList.remove("hidden");
+    input.value = "";
+    selectedIdx = 0;
+    renderCmds("");
+    setTimeout(() => input.focus(), 20);
+  };
+
+  const closePalette = () => mask.classList.add("hidden");
+
+  document.getElementById("btn-cmd-palette")?.addEventListener("click", openPalette);
+  mask.addEventListener("click", (e) => {
+    if (e.target === mask) closePalette();
+  });
+
+  input.addEventListener("input", () => {
+    selectedIdx = 0;
+    renderCmds(input.value);
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && visibleCmds.length) {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + 1) % visibleCmds.length;
+      renderCmds(input.value);
+    } else if (e.key === "ArrowUp" && visibleCmds.length) {
+      e.preventDefault();
+      selectedIdx = (selectedIdx - 1 + visibleCmds.length) % visibleCmds.length;
+      renderCmds(input.value);
+    } else if (e.key === "Enter" && visibleCmds[selectedIdx]) {
+      e.preventDefault();
+      const fn = visibleCmds[selectedIdx].run;
+      closePalette();
+      fn();
+    } else if (e.key === "Escape") {
+      closePalette();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (mask.classList.contains("hidden")) openPalette();
+      else closePalette();
+      return;
+    }
+    if (e.key === "Escape" && !mask.classList.contains("hidden")) {
+      closePalette();
+      return;
+    }
+    const tag = (e.target?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    }
+    if (e.key.toLowerCase() === "z" && !document.getElementById("app-shell")?.classList.contains("hidden")) {
+      e.preventDefault();
+      toggleZenMode();
+    }
+  });
+}
+
 // ─── Init ───────────────────────────────────────────────────────────────────
 
 function initDashboard() {
@@ -1421,18 +1727,11 @@ function initDashboard() {
   renderTradingView("15");
 
   document.querySelectorAll("#sym-switcher .sym-pill").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const nextSym = btn.getAttribute("data-sym");
-      if (!nextSym || nextSym === activeSymbol) return;
-      activeSymbol = nextSym;
-      liveBrowserQuote = null;
-      document.querySelectorAll("#sym-switcher .sym-pill").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      renderTradingView(currentChartTf);
-      renderBotSnapshot();
-      fetchLiveBrowserPrice();
-    });
+    btn.addEventListener("click", () => selectActiveSymbol(btn.getAttribute("data-sym")));
   });
+
+  document.getElementById("btn-zen-mode")?.addEventListener("click", () => toggleZenMode());
+  setupCommandPalette();
 
   document.querySelectorAll("#lot-switcher .lot-pill").forEach((btn) => {
     const lotVal = Number(btn.getAttribute("data-lot"));

@@ -42,7 +42,8 @@
 
   <!-- ══════════════════ SHELL ══════════════════ -->
   <div id="app-shell" class="shell hidden">
-    <!-- 48px Header -->
+    <div id="market-ambient-glow" class="ambient-glow" aria-hidden="true"></div>
+    <!-- Header -->
     <header class="hdr">
       <div class="hdr-group">
         <div class="sym-lockup">
@@ -84,6 +85,12 @@
           <button type="button" class="lot-pill active" data-lot="0.03">0.03</button>
         </div>
         <span id="last-updated-text" class="mono sync-ts">--</span>
+        <button id="btn-cmd-palette" class="icon-btn cmd-trigger" aria-label="پالت فرمان سریع" title="جستجوی سریع (Ctrl + K)">
+          <span class="mono kbd-mini">⌘K</span>
+        </button>
+        <button id="btn-zen-mode" class="icon-btn" aria-label="حالت تمرکز" title="حالت تمرکز (Z)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
         <button id="btn-refresh" class="icon-btn" aria-label="بروزرسانی" title="بروزرسانی">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         </button>
@@ -96,9 +103,13 @@
       </div>
     </header>
 
-    <!-- 46px Telemetry Bar -->
+    <!-- Compact Telemetry Bar -->
     <section class="telemetry">
       <div class="tel-item">
+        <svg id="kpi-wr-ring" class="wr-ring" viewBox="0 0 32 32" aria-hidden="true">
+          <circle class="wr-ring-track" cx="16" cy="16" r="12"></circle>
+          <circle id="kpi-wr-arc" class="wr-ring-arc" cx="16" cy="16" r="12" stroke-dasharray="75.4" stroke-dashoffset="75.4"></circle>
+        </svg>
         <span class="tel-lbl">وین‌ریت</span>
         <strong id="kpi-winrate" class="mono tel-val">0.0%</strong>
         <span id="kpi-record" class="mono tel-sub">0W / 0L / 0BE</span>
@@ -106,6 +117,9 @@
       <div class="tel-item">
         <span class="tel-lbl">سود و ضرر خالص</span>
         <strong id="kpi-pnl" class="mono tel-val">$0.00</strong>
+        <svg id="kpi-pnl-spark" class="kpi-spark" viewBox="0 0 68 22" preserveAspectRatio="none" aria-hidden="true">
+          <polyline id="kpi-pnl-line" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" points="0,11 68,11"></polyline>
+        </svg>
         <span id="kpi-gross" class="mono tel-sub">+$0 / -$0</span>
       </div>
       <div class="tel-item">
@@ -329,6 +343,18 @@
       <button type="submit" class="btn-solid btn-bull">ارسال</button>
     </form>
   </aside>
+
+  <!-- ══════════════════ COMMAND PALETTE (CTRL+K) ══════════════════ -->
+  <div id="cmd-palette" class="cmd-mask hidden" role="dialog" aria-modal="true" aria-label="پالت فرمان سریع">
+    <div class="cmd-box">
+      <div class="cmd-head">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="cmd-input" type="text" placeholder="تغییر نماد، فیلتر ژورنال، حالت تمرکز یا ابزارها..." autocomplete="off" />
+        <span class="mono cmd-esc">ESC</span>
+      </div>
+      <div id="cmd-list" class="cmd-list"></div>
+    </div>
+  </div>
 
   <!-- ══════════════════ SETTINGS MODAL ══════════════════ -->
   <div id="settings-modal" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
