@@ -38,7 +38,7 @@ const INSTRUMENT_CONFIG = {
     unitSize: 1.0,
     unitLabel: "pt",
     usdPerUnitPerLot: 10,
-    defaultCommUnits: 0,
+    defaultCommUnits: 0.3,
     calcBadge: "Pt $10",
     calcLabel: "استاپ (pts)",
     isFx: false,
@@ -52,7 +52,7 @@ const INSTRUMENT_CONFIG = {
     unitSize: 1.0,
     unitLabel: "$",
     usdPerUnitPerLot: 1,
-    defaultCommUnits: 0,
+    defaultCommUnits: 10.0,
     calcBadge: "$1 / 0.01",
     calcLabel: "استاپ ($)",
     isFx: false,
@@ -136,7 +136,7 @@ let currentFilter = "ALL";
 let currentChartTf = "15";
 let activeView = "terminal";
 let activeSymbol = "EUR/USD";
-let selectedLot = 0.03;
+let selectedLot = 0.01;
 let chatHistory = [];
 let initialized = false;
 
@@ -236,7 +236,8 @@ function getSettings() {
       aiEndpoint: parsed.aiEndpoint || "",
       geminiSearch: parsed.geminiSearch !== false,
       defaultRisk: Number(parsed.defaultRisk) > 0 ? Number(parsed.defaultRisk) : 10,
-      defaultLot: Number(parsed.defaultLot) > 0 ? Number(parsed.defaultLot) : 0.03,
+      defaultLot: parsed.lotDefaultV2 === "0.01" && Number(parsed.defaultLot) > 0 ? Number(parsed.defaultLot) : 0.01,
+      lotDefaultV2: parsed.lotDefaultV2 || "0.01",
     };
   } catch {
     return {
@@ -246,7 +247,8 @@ function getSettings() {
       aiEndpoint: "",
       geminiSearch: true,
       defaultRisk: 10,
-      defaultLot: 0.03,
+      defaultLot: 0.01,
+      lotDefaultV2: "0.01",
     };
   }
 }
@@ -633,7 +635,7 @@ function computeAutoSignalTrade(sig, lotSize = selectedLot) {
   const direction = sig.direction || "BUY";
   const slUnits = Math.abs(entry - sl) / unitSize;
   const tpUnits = Math.abs(tp - entry) / unitSize;
-  const commUnits = sigCfg.isFx ? Number(sig.commission_pips ?? sigCfg.defaultCommUnits) : 0;
+  const commUnits = Number(sig.commission_pips ?? sigCfg.defaultCommUnits ?? 0);
   const usdPerUnit = lotSize * sigCfg.usdPerUnitPerLot;
 
   const autoOut = sig.auto_outcome || "OPEN";
@@ -1551,6 +1553,8 @@ function setupSettingsModal() {
       aiEndpoint: endpointEl.value.trim(),
       geminiSearch: document.getElementById("set-gemini-search").checked,
       defaultRisk: Number(document.getElementById("set-default-risk").value) || 10,
+      defaultLot: selectedLot,
+      lotDefaultV2: "0.01",
     });
 
     const newUser = document.getElementById("set-new-user").value.trim();
@@ -1733,7 +1737,7 @@ function initDashboard() {
   initialized = true;
 
   const s = getSettings();
-  selectedLot = s.defaultLot || 0.03;
+  selectedLot = s.defaultLot || 0.01;
 
   setupNavigationAndRail();
   renderTradingView("15");
@@ -1749,11 +1753,11 @@ function initDashboard() {
     const lotVal = Number(btn.getAttribute("data-lot"));
     btn.classList.toggle("active", Math.abs(lotVal - selectedLot) < 1e-6);
     btn.addEventListener("click", () => {
-      selectedLot = Number(btn.getAttribute("data-lot")) || 0.03;
+      selectedLot = Number(btn.getAttribute("data-lot")) || 0.01;
       document.querySelectorAll("#lot-switcher .lot-pill").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const cur = getSettings();
-      saveSettings({ ...cur, defaultLot: selectedLot });
+      saveSettings({ ...cur, defaultLot: selectedLot, lotDefaultV2: "0.01" });
       renderBotSignals(getActiveSignals());
       renderJournal();
     });
