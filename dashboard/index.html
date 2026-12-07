@@ -356,6 +356,42 @@
     </div>
   </div>
 
+  <!-- ══════════════════ QUICK EDIT MODAL ══════════════════ -->
+  <div id="quick-edit-modal" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="qe-title">
+    <div class="modal-box qe-box">
+      <div class="pane-head">
+        <div>
+          <h2 id="qe-title">ثبت نتیجه معامله</h2>
+          <span id="qe-subtitle" class="mono muted">--</span>
+        </div>
+        <button id="btn-close-qe" class="icon-btn" aria-label="بستن">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <form id="qe-form" class="stack-sm">
+        <input type="hidden" id="qe-signal-id" value="" />
+        <input type="hidden" id="qe-type" value="PROFIT" />
+
+        <div class="dir-switch" id="qe-type-switch">
+          <button type="button" class="dir-btn bull active" data-qtype="PROFIT">با سود بستم</button>
+          <button type="button" class="dir-btn bear" data-qtype="LOSS">با ضرر بستم</button>
+        </div>
+
+        <div class="field">
+          <label for="qe-amount">مقدار سود یا ضرر ($)</label>
+          <input id="qe-amount" class="mono" type="number" step="0.01" min="0" placeholder="مثلاً 3.50" required />
+        </div>
+
+        <div class="row-xs" style="margin-top:0.2rem">
+          <button type="submit" class="btn-solid btn-bull flex-grow">ذخیره</button>
+          <button type="button" id="qe-reset" class="btn-ghost danger hidden">برگشت به خودکار</button>
+          <button type="button" id="btn-cancel-qe" class="btn-ghost">انصراف</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ══════════════════ SETTINGS MODAL ══════════════════ -->
   <div id="settings-modal" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="modal-box">

@@ -1373,6 +1373,9 @@ body.zen-mode .chart-desk {
   box-shadow: var(--shadow-soft);
   animation: modalPop 260ms var(--ease-calm);
 }
+.qe-box {
+  max-width: 340px;
+}
 
 /* ── Responsive ── */
 @media (max-width: 1120px) {

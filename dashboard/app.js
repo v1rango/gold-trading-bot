@@ -753,13 +753,18 @@ function renderBotSignals(signals) {
     return;
   }
 
-  const manualIds = new Set(getJournal().map((j) => j.signalId).filter(Boolean));
+  const manualMap = new Map(
+    getJournal()
+      .filter((j) => j.signalId)
+      .map((j) => [j.signalId, j])
+  );
   const latestOpenId = (signals.find((x) => !x.auto_outcome || x.auto_outcome === "OPEN") || {}).id || null;
   const livePx = getEffectiveMarketPrice()?.price;
 
   el.innerHTML = visibleSignals
     .map((s, idx) => {
-      const isClosed = s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT";
+      const manualEntry = manualMap.get(s.id);
+      const isClosed = Boolean(manualEntry) || s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT";
       const isLatestActive = !isClosed && s.id === latestOpenId;
       const radarDot = !isClosed ? `<span class="radar-dot ${s.direction === "SELL" ? "bear" : ""}" aria-hidden="true"></span>` : "";
       const dirTag =
@@ -777,7 +782,18 @@ function renderBotSignals(signals) {
       let rowClass = isLatestActive ? "is-open is-latest-active" : "is-open";
       let statusTopTag = "";
       let autoPill = `<span class="auto-pill open"><span class="pulse-dot soft"></span> در جریان (رصد خودکار)</span>`;
-      if (s.auto_outcome === "TP_HIT") {
+      if (manualEntry) {
+        const mPnl = Number(manualEntry.pnl) || 0;
+        const isWinM = mPnl > 0 || manualEntry.outcome === "TP" || manualEntry.outcome === "MANUAL_PROFIT";
+        const isLossM = mPnl < 0 || manualEntry.outcome === "SL" || manualEntry.outcome === "MANUAL_LOSS";
+        rowClass = isWinM ? "is-win" : isLossM ? "is-loss" : "";
+        statusTopTag = `<span class="tag ${isWinM ? "tag-bull" : isLossM ? "tag-bear" : "tag-muted"}">${
+          isWinM ? "با سود بسته شد" : isLossM ? "با ضرر بسته شد" : "سر‌به‌سر"
+        }</span>`;
+        autoPill = `<span class="auto-pill ${isWinM ? "win" : isLossM ? "loss" : "be"}">${
+          isWinM ? "✅ سود دستی" : isLossM ? "🛑 ضرر دستی" : "⚖️ سر‌به‌سر"
+        } · <span class="mono">${formatMoney(mPnl)}</span></span>`;
+      } else if (s.auto_outcome === "TP_HIT") {
         rowClass = "is-win";
         statusTopTag = `<span class="tag tag-bull">تارگت خورد</span>`;
         autoPill = `<span class="auto-pill win">🎯 سیگنال تارگت خورد · <span class="mono">+${autoTrade.netPips.toFixed(1)}${uLbl} (${formatMoney(autoTrade.pnl)})</span></span>`;
@@ -818,9 +834,9 @@ function renderBotSignals(signals) {
           </div>`;
       }
 
-      const beTag = s.auto_outcome === "SL_HIT" && s.be_outcome === "BE_HIT" ? `<span class="tag tag-accent mono">BE@1R</span>` : "";
+      const beTag = !manualEntry && s.auto_outcome === "SL_HIT" && s.be_outcome === "BE_HIT" ? `<span class="tag tag-accent mono">BE@1R</span>` : "";
       const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";
-      const manualTag = manualIds.has(s.id) ? `<span class="tag tag-accent">ویرایش دستی</span>` : "";
+      const manualTag = manualEntry ? `<span class="tag tag-accent">بسته دستی</span>` : "";
       const delayMs = Math.min(idx * 35, 280);
 
       return `
@@ -847,7 +863,7 @@ function renderBotSignals(signals) {
           ${progressBarHtml}
           <div class="sig-foot-auto">
             ${autoPill}
-            <button class="mini-act" data-sig-edit="${escapeHtml(s.id)}" title="تغییر دستی در ژورنال">ویرایش</button>
+            <button class="mini-act" data-sig-edit="${escapeHtml(s.id)}" title="ثبت دستی سود یا ضرر">ویرایش</button>
           </div>
         </div>
       `;
@@ -858,11 +874,104 @@ function renderBotSignals(signals) {
     btn.addEventListener("click", () => {
       const sigId = btn.getAttribute("data-sig-edit");
       const sig = signals.find((x) => x.id === sigId);
-      if (sig) {
-        const defaultAct = sig.auto_outcome === "TP_HIT" ? "TP" : sig.auto_outcome === "SL_HIT" ? "SL" : "TP";
-        handleSignalQuickAction(sig, defaultAct);
-      }
+      if (sig) openQuickEditModal(sig);
     });
+  });
+}
+
+function openQuickEditModal(sig) {
+  const modal = document.getElementById("quick-edit-modal");
+  const amtInput = document.getElementById("qe-amount");
+  const resetBtn = document.getElementById("qe-reset");
+  if (!modal || !amtInput) return;
+
+  const existing = getJournal().find((j) => j.signalId === sig.id);
+  const autoTrade = computeAutoSignalTrade(sig, selectedLot);
+  const initialLoss = existing
+    ? Number(existing.pnl) < 0 || existing.outcome === "MANUAL_LOSS" || existing.outcome === "SL"
+    : sig.auto_outcome === "SL_HIT" || (sig.auto_outcome === "TIME_EXIT" && autoTrade.pnl < 0);
+
+  document.getElementById("qe-signal-id").value = sig.id;
+  const numPart = sig.signal_num != null ? `#${sig.signal_num} ` : "";
+  document.getElementById("qe-subtitle").textContent = `${numPart}${sig.direction} · ${sig.symbol || activeSymbol}`;
+
+  setQuickEditType(initialLoss ? "LOSS" : "PROFIT");
+  if (existing) {
+    amtInput.value = Math.abs(Number(existing.pnl) || 0).toFixed(2);
+    resetBtn?.classList.remove("hidden");
+  } else {
+    amtInput.value = autoTrade.outcome !== "OPEN" ? Math.abs(autoTrade.pnl).toFixed(2) : "";
+    resetBtn?.classList.add("hidden");
+  }
+
+  modal.classList.remove("hidden");
+  setTimeout(() => {
+    amtInput.focus();
+    amtInput.select();
+  }, 20);
+}
+
+function setQuickEditType(qtype) {
+  const typeEl = document.getElementById("qe-type");
+  if (typeEl) typeEl.value = qtype;
+  document.querySelectorAll("#qe-type-switch .dir-btn").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-qtype") === qtype);
+  });
+}
+
+function setupQuickEditModal() {
+  const modal = document.getElementById("quick-edit-modal");
+  const form = document.getElementById("qe-form");
+  if (!modal || !form) return;
+
+  const closeModal = () => modal.classList.add("hidden");
+
+  document.querySelectorAll("#qe-type-switch .dir-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setQuickEditType(btn.getAttribute("data-qtype")));
+  });
+
+  document.getElementById("btn-close-qe")?.addEventListener("click", closeModal);
+  document.getElementById("btn-cancel-qe")?.addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  document.getElementById("qe-reset")?.addEventListener("click", () => {
+    const sigId = document.getElementById("qe-signal-id").value;
+    if (!sigId) return;
+    saveJournal(getJournal().filter((x) => x.signalId !== sigId));
+    closeModal();
+    renderBotSignals(getActiveSignals());
+    renderJournal();
+  });
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const sigId = document.getElementById("qe-signal-id").value;
+    const sig = getActiveSignals().find((x) => x.id === sigId);
+    const qtype = document.getElementById("qe-type").value;
+    const mag = Math.abs(Number(document.getElementById("qe-amount").value) || 0);
+    const signedPnl = qtype === "LOSS" ? -mag : mag;
+
+    const entry = {
+      id: `tr_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      signalId: sigId,
+      symbol: sig?.symbol || activeSymbol,
+      createdAt: sig?.timestamp_utc || new Date().toISOString(),
+      dateLabel: sig?.timestamp_tehran || new Date().toLocaleString("fa-IR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+      direction: sig?.direction || "BUY",
+      engine: parseSignalEngineLabel(sig?.timeframe || "", sig?.strategy_name || ""),
+      outcome: mag === 0 ? "BE" : (qtype === "LOSS" ? "MANUAL_LOSS" : "MANUAL_PROFIT"),
+      pnl: Number(signedPnl.toFixed(2)),
+      note: `${sig?.signal_num != null ? `#${sig.signal_num} ` : ""}${sig?.strategy_name || "بستن دستی"}`.trim(),
+    };
+
+    const next = getJournal().filter((x) => x.signalId !== sigId);
+    next.unshift(entry);
+    saveJournal(next);
+    closeModal();
+    renderBotSignals(getActiveSignals());
+    renderJournal();
   });
 }
 
@@ -1772,6 +1881,7 @@ function initDashboard() {
   });
 
   setupTradeForm();
+  setupQuickEditModal();
   setupLotCalculator();
   setupAiChatbot();
   setupSettingsModal();
