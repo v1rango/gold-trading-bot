@@ -2204,6 +2204,16 @@ def test_retired_eurusd_5m_records_purged_while_keeping_30m_and_us30(monkeypatch
     fake_signals_col.delete_many.assert_called_once()
     fake_meta_col.update_one.assert_called_once()
 
+    fake_gbp_col = MagicMock()
+    fake_gbp_col.delete_many.return_value = MagicMock(deleted_count=1)
+    fake_signals_col.reset_mock()
+    fake_meta_col.reset_mock()
+    mongo_store._purge_pre_launch_signals(
+        {"signals": fake_signals_col, "gbpusd_signals": fake_gbp_col, "dashboard_meta": fake_meta_col}
+    )
+    fake_signals_col.delete_many.assert_called_once_with({"timestamp_utc": {"$lt": mongo_store.LAUNCH_CUTOFF_UTC}})
+    fake_gbp_col.delete_many.assert_called_once_with({"timestamp_utc": {"$lt": mongo_store.LAUNCH_CUTOFF_UTC}})
+
 
 
 

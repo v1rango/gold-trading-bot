@@ -81,8 +81,11 @@ function getActiveMarketSnapshot() {
   return dashboardData.market || {};
 }
 
+const LAUNCH_CUTOFF_UTC = "2026-12-06T20:30:00Z"; // 2026-12-07 00:00 Asia/Tehran
+
 function isRetiredSignalRecord(sig) {
   if (!sig || typeof sig !== "object") return false;
+  if (sig.timestamp_utc && String(sig.timestamp_utc) < LAUNCH_CUTOFF_UTC) return true;
   const sym = sig.symbol || "EUR/USD";
   if (sym === "NAS100") return true;
   if (sym === "EUR/USD") {
@@ -260,7 +263,12 @@ function saveSettings(next) {
 function getJournal() {
   try {
     const arr = JSON.parse(localStorage.getItem(STORAGE_KEYS.JOURNAL) || "[]");
-    return Array.isArray(arr) ? arr : [];
+    if (!Array.isArray(arr)) return [];
+    const cleaned = arr.filter((j) => !j?.createdAt || String(j.createdAt) >= LAUNCH_CUTOFF_UTC);
+    if (cleaned.length !== arr.length) {
+      localStorage.setItem(STORAGE_KEYS.JOURNAL, JSON.stringify(cleaned));
+    }
+    return cleaned;
   } catch {
     return [];
   }

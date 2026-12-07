@@ -44,15 +44,20 @@ jobs:
           if os.path.exists('dashboard_history.json'):
               with open('dashboard_history.json', 'r', encoding='utf-8') as f:
                   h = json.load(f)
-              raw_sigs = h.get('signals', []) or []
-              clean_sigs = [
-                  s for s in raw_sigs
-                  if not (
-                      isinstance(s, dict)
-                      and s.get('symbol', 'EUR/USD') == 'EUR/USD'
-                      and ('5M' in str(s.get('timeframe', '')).upper() or '5M' in str(s.get('strategy_name', '')).upper() or 'VWAP' in str(s.get('strategy_name', '')).upper())
-                  )
-              ]
+              cutoff = '2026-12-06T20:30:00Z'
+              def _keep_sig(s):
+                  if not isinstance(s, dict):
+                      return False
+                  if s.get('timestamp_utc') and str(s.get('timestamp_utc')) < cutoff:
+                      return False
+                  if s.get('symbol', 'EUR/USD') == 'EUR/USD':
+                      tf = str(s.get('timeframe', '')).upper()
+                      nm = str(s.get('strategy_name', '')).upper()
+                      if '5M' in tf or '5M' in nm or 'VWAP' in nm:
+                          return False
+                  return True
+
+              clean_sigs = [s for s in (h.get('signals', []) or []) if _keep_sig(s)]
               out = {
                   'updated_at_utc': h.get('news_updated_utc', ''),
                   'updated_at_tehran': h.get('updated_at_tehran', ''),
@@ -62,7 +67,7 @@ jobs:
               }
               for extra in ('gbpusd_market', 'gbpusd_signals', 'us30_market', 'us30_signals', 'btcusd_market', 'btcusd_signals'):
                   if h.get(extra):
-                      out[extra] = h[extra]
+                      out[extra] = [s for s in h[extra] if _keep_sig(s)] if extra.endswith('_signals') else h[extra]
               p.parent.mkdir(parents=True, exist_ok=True)
               with open(p, 'w', encoding='utf-8') as wf:
                   json.dump(out, wf, ensure_ascii=False, indent=2)
