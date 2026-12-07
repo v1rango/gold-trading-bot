@@ -51,6 +51,9 @@ jobs:
                   'signals': h.get('signals', []),
                   'news': h.get('news', []),
               }
+              for extra in ('gbpusd_market', 'gbpusd_signals', 'us30_market', 'us30_signals', 'btcusd_market', 'btcusd_signals'):
+                  if h.get(extra):
+                      out[extra] = h[extra]
               p.parent.mkdir(parents=True, exist_ok=True)
               with open(p, 'w', encoding='utf-8') as wf:
                   json.dump(out, wf, ensure_ascii=False, indent=2)

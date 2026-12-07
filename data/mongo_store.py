@@ -28,11 +28,15 @@ def get_mongo_db_name() -> str:
     return os.getenv("MONGODB_DB_NAME", "trading_bot").strip() or "trading_bot"
 
 
+def get_indices_mongo_db_name() -> str:
+    return os.getenv("INDICES_MONGODB_DB_NAME", "indices_bot").strip() or "indices_bot"
+
+
 def is_mongo_enabled() -> bool:
     return bool(get_mongo_uri())
 
 
-def _get_db():
+def _get_client():
     uri = get_mongo_uri()
     if not uri:
         return None
@@ -51,7 +55,12 @@ def _get_db():
             socketTimeoutMS=10000,
         )
         _CLIENT_CACHE[uri] = client
-    return client[get_mongo_db_name()]
+    return client
+
+
+def _get_db():
+    client = _get_client()
+    return client[get_mongo_db_name()] if client is not None else None
 
 
 def mongo_load_state(state_key: str) -> Optional[Dict[str, Any]]:
@@ -167,3 +176,44 @@ def mongo_save_history(history: Dict[str, Any]) -> bool:
     except Exception as e:
         logger.warning(f"MongoDB save_history failed: {_mask_mongo_err(e)}")
         return False
+
+
+def mongo_load_indices_snapshot(
+    symbols: tuple[str, ...] = ("US30", "BTCUSD"),
+    max_signals: int = 80,
+) -> Optional[Dict[str, Any]]:
+    """Load US30 & BTCUSD signals + cached market snapshots from the indices_bot MongoDB database."""
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        db = client[get_indices_mongo_db_name()]
+        result: Dict[str, Any] = {
+            "us30_signals": [],
+            "btcusd_signals": [],
+            "us30_market": {},
+            "btcusd_market": {},
+        }
+        key_map = {"US30": "us30", "BTCUSD": "btcusd"}
+        for sym in symbols:
+            prefix = key_map.get(sym)
+            if not prefix:
+                continue
+            docs = list(
+                db["signals"]
+                .find({"symbol": sym}, {"_id": 0})
+                .sort([("timestamp_utc", -1), ("signal_num", -1)])
+                .limit(max_signals)
+            )
+            result[f"{prefix}_signals"] = docs
+
+        meta = db["dashboard_meta"].find_one({"_id": "latest"}) or {}
+        markets = meta.get("markets", {}) if isinstance(meta.get("markets"), dict) else {}
+        if isinstance(markets.get("US30"), dict):
+            result["us30_market"] = markets["US30"]
+        if isinstance(markets.get("BTCUSD"), dict):
+            result["btcusd_market"] = markets["BTCUSD"]
+        return result
+    except Exception as e:
+        logger.warning(f"MongoDB load_indices_snapshot failed: {_mask_mongo_err(e)}")
+        return None

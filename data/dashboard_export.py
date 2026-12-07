@@ -26,7 +26,12 @@ from config import (
     GBPUSD_SYMBOL,
     TIMEZONE,
 )
-from data.mongo_store import is_mongo_enabled, mongo_load_history, mongo_save_history
+from data.mongo_store import (
+    is_mongo_enabled,
+    mongo_load_history,
+    mongo_load_indices_snapshot,
+    mongo_save_history,
+)
 
 logger = logging.getLogger("dashboard_export")
 
@@ -558,10 +563,46 @@ def export_dashboard_snapshot(
     if history.get("gbpusd_signals"):
         payload["gbpusd_signals"] = history["gbpusd_signals"]
 
+    _attach_indices_to_payload(history, payload)
+
     _save_history(history)
     _write_output_json(payload)
     logger.info(f"Dashboard snapshot exported ({len(signals)} signals [{sig_key}], {len(news)} news items).")
     return lifecycle_events
+
+
+def _indices_signature(history: Dict[str, Any]) -> tuple:
+    def _sig_snap(items: Optional[List[dict]]) -> tuple:
+        return tuple(
+            (
+                item.get("id", ""),
+                item.get("auto_outcome", ""),
+                item.get("be_outcome", ""),
+                item.get("exit_price"),
+            )
+            for item in (items or [])
+        )
+
+    return (
+        _sig_snap(history.get("us30_signals")),
+        _sig_snap(history.get("btcusd_signals")),
+        (history.get("us30_market") or {}).get("price"),
+        (history.get("btcusd_market") or {}).get("price"),
+    )
+
+
+def _attach_indices_to_payload(history: Dict[str, Any], payload: Dict[str, Any]) -> None:
+    """Merge latest US30 & BTCUSD signals and market snapshots from indices_bot DB if available."""
+    if is_mongo_enabled():
+        snap = mongo_load_indices_snapshot(symbols=("US30", "BTCUSD"), max_signals=MAX_SIGNALS_KEEP)
+        if snap:
+            for key in ("us30_signals", "btcusd_signals", "us30_market", "btcusd_market"):
+                if snap.get(key):
+                    history[key] = snap[key]
+
+    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals"):
+        if history.get(key):
+            payload[key] = history[key]
 
 
 def _news_signature(items: Optional[List[dict]]) -> List[tuple]:
@@ -588,17 +629,12 @@ def refresh_dashboard_from_cache(price: Optional[dict] = None) -> bool:
     ts_tehran_str = now_tehran.strftime("%Y-%m-%d %H:%M")
 
     prev_news = history.get("news", [])
+    prev_indices_sig = _indices_signature(history)
     news = _fetch_economic_news(prev_news)
     market = history.get("market", {})
     has_price_update = bool(price and price.get("price"))
     if has_price_update:
         market = {**market, **price}
-
-    meaningful_change = (
-        has_price_update
-        or not OUTPUT_JSON_PATH.exists()
-        or _news_signature(news) != _news_signature(prev_news)
-    )
 
     payload = {
         "updated_at_utc": ts_utc_iso,
@@ -611,6 +647,15 @@ def refresh_dashboard_from_cache(price: Optional[dict] = None) -> bool:
         payload["gbpusd_market"] = history["gbpusd_market"]
     if history.get("gbpusd_signals"):
         payload["gbpusd_signals"] = history["gbpusd_signals"]
+
+    _attach_indices_to_payload(history, payload)
+
+    meaningful_change = (
+        has_price_update
+        or not OUTPUT_JSON_PATH.exists()
+        or _news_signature(news) != _news_signature(prev_news)
+        or _indices_signature(history) != prev_indices_sig
+    )
     history["news"] = news
     history["news_updated_utc"] = ts_utc_iso
     history["updated_at_tehran"] = ts_tehran_str

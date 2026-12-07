@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EUR/USD — Terminal</title>
+  <title>EUR/USD · GBP/USD · US30 · BTCUSD — Terminal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -54,6 +54,8 @@
         <div class="sym-switcher" id="sym-switcher" role="group" aria-label="انتخاب نماد">
           <button type="button" class="sym-pill active" data-sym="EUR/USD">EUR/USD</button>
           <button type="button" class="sym-pill" data-sym="GBP/USD">GBP/USD <span class="pill-sub">زن خیانتکار</span></button>
+          <button type="button" class="sym-pill" data-sym="US30">US30 <span class="pill-sub">داو جونز</span></button>
+          <button type="button" class="sym-pill" data-sym="BTCUSD">BTCUSD <span class="pill-sub">بیت‌کوین</span></button>
         </div>
 
         <span class="v-sep" aria-hidden="true"></span>
@@ -313,13 +315,13 @@
     </div>
 
     <div class="ai-quick">
-      <button class="q-chip" data-q="قیمت لحظه‌ای یورو/دلار و وضعیت اندیکاتورها الان چطوره؟">قیمت و اندیکاتور</button>
-      <button class="q-chip" data-q="اخبار مهم اقتصادی امروز برای یورو و دلار چیا هستن؟">اخبار امروز</button>
+      <button class="q-chip" data-q="قیمت لحظه‌ای نماد فعال و وضعیت اندیکاتورها الان چطوره؟">قیمت و اندیکاتور</button>
+      <button class="q-chip" data-q="اخبار مهم اقتصادی امروز برای دلار و بازار چیا هستن؟">اخبار امروز</button>
       <button class="q-chip" data-q="عملکرد ژورنال معاملاتی و وین‌ریت من رو تحلیل کن.">تحلیل وین‌ریت</button>
     </div>
 
     <div id="ai-messages" class="ai-body">
-      <div class="msg bot">متصل به قیمت لحظه‌ای یورو/دلار، اندیکاتورها، اخبار EUR/USD و آمار ژورنالت. سوالت رو بپرس.</div>
+      <div class="msg bot">متصل به قیمت لحظه‌ای، اندیکاتورها، اخبار اقتصادی و آمار ژورنالت. سوالت رو بپرس.</div>
     </div>
 
     <form id="ai-form" class="ai-foot">

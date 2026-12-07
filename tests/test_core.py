@@ -2101,6 +2101,66 @@ def test_gbpusd_isolation_history_reports_and_scan_runner(monkeypatch, tmp_path)
     assert f"🧩 بخش مجزا: {config.GBPUSD_STRATEGY_NAME} (GBP/USD)" in weekly_txt
 
 
+def test_dashboard_export_merges_us30_and_btcusd_from_indices_db(monkeypatch, tmp_path):
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+    hist_path.write_text(
+        json.dumps({"signals": [], "gbpusd_signals": [], "market": {"symbol": "EUR/USD", "price": 1.085}, "news": []}),
+        encoding="utf-8",
+    )
+
+    indices_payload = {
+        "us30_signals": [
+            {
+                "id": "us30_1",
+                "symbol": "US30",
+                "decimals": 1,
+                "signal_num": 1,
+                "direction": "SELL",
+                "entry": 50800.0,
+                "stop_loss": 50970.0,
+                "take_profit": 50562.0,
+                "rr_ratio": 1.4,
+                "auto_outcome": "TP_HIT",
+            }
+        ],
+        "btcusd_signals": [
+            {
+                "id": "btc_1",
+                "symbol": "BTCUSD",
+                "decimals": 2,
+                "signal_num": 2,
+                "direction": "BUY",
+                "entry": 46500.0,
+                "stop_loss": 46100.0,
+                "take_profit": 47060.0,
+                "rr_ratio": 1.4,
+                "auto_outcome": "TP_HIT",
+            }
+        ],
+        "us30_market": {"symbol": "US30", "decimals": 1, "price": 50762.9, "htf_bias": "BEARISH"},
+        "btcusd_market": {"symbol": "BTCUSD", "decimals": 2, "price": 46920.0, "htf_bias": "BULLISH"},
+    }
+
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: True)
+    monkeypatch.setattr(dashboard_export, "mongo_load_history", lambda: json.loads(hist_path.read_text(encoding="utf-8")))
+    monkeypatch.setattr(dashboard_export, "mongo_save_history", lambda h: True)
+    monkeypatch.setattr(dashboard_export, "mongo_load_indices_snapshot", lambda symbols=("US30", "BTCUSD"), max_signals=80: indices_payload)
+    monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
+
+    changed = dashboard_export.refresh_dashboard_from_cache()
+    assert changed is True
+
+    written = json.loads(out_path.read_text(encoding="utf-8"))
+    assert len(written["us30_signals"]) == 1
+    assert written["us30_market"]["price"] == 50762.9
+    assert len(written["btcusd_signals"]) == 1
+    assert written["btcusd_market"]["price"] == 46920.0
+    assert written["market"]["symbol"] == "EUR/USD"
+
+
 
 
 

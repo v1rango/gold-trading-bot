@@ -1,34 +1,100 @@
-/* EUR/USD & GBP/USD Calm Pro Terminal — Auto TP/SL Analytics */
+/* Multi-Asset Terminal — EUR/USD, GBP/USD, US30 & BTCUSD */
 
-function formatInstrumentPrice(val, decimals = 5, isFx = true) {
+const INSTRUMENT_CONFIG = {
+  "EUR/USD": {
+    symbol: "EUR/USD",
+    tvSymbol: "PEPPERSTONE:EURUSD",
+    tvScanUrl: "https://scanner.tradingview.com/forex/scan",
+    decimals: 5,
+    pricePrefix: "",
+    unitSize: 0.0001,
+    unitLabel: "p",
+    usdPerUnitPerLot: 10,
+    defaultCommUnits: 0.6,
+    calcBadge: "Pip $10",
+    calcLabel: "استاپ (pips)",
+    isFx: true,
+  },
+  "GBP/USD": {
+    symbol: "GBP/USD",
+    tvSymbol: "PEPPERSTONE:GBPUSD",
+    tvScanUrl: "https://scanner.tradingview.com/forex/scan",
+    decimals: 5,
+    pricePrefix: "",
+    unitSize: 0.0001,
+    unitLabel: "p",
+    usdPerUnitPerLot: 10,
+    defaultCommUnits: 0.7,
+    calcBadge: "Pip $10",
+    calcLabel: "استاپ (pips)",
+    isFx: true,
+  },
+  US30: {
+    symbol: "US30",
+    tvSymbol: "OANDA:US30USD",
+    tvScanUrl: "https://scanner.tradingview.com/cfd/scan",
+    decimals: 1,
+    pricePrefix: "",
+    unitSize: 1.0,
+    unitLabel: "pt",
+    usdPerUnitPerLot: 10,
+    defaultCommUnits: 0,
+    calcBadge: "Pt $10",
+    calcLabel: "استاپ (pts)",
+    isFx: false,
+  },
+  BTCUSD: {
+    symbol: "BTCUSD",
+    tvSymbol: "BINANCE:BTCUSDT",
+    tvScanUrl: "https://scanner.tradingview.com/crypto/scan",
+    decimals: 2,
+    pricePrefix: "$",
+    unitSize: 1.0,
+    unitLabel: "$",
+    usdPerUnitPerLot: 1,
+    defaultCommUnits: 0,
+    calcBadge: "$1 / 0.01",
+    calcLabel: "استاپ ($)",
+    isFx: false,
+  },
+};
+
+function getInstrumentConfig(sym = activeSymbol) {
+  return INSTRUMENT_CONFIG[sym] || INSTRUMENT_CONFIG["EUR/USD"];
+}
+
+function formatInstrumentPrice(val, decimals = 5, isFx = true, pricePrefix = "") {
   const num = Number(val);
   if (!Number.isFinite(num)) return "--";
   if (isFx) return num.toFixed(decimals);
-  return `$${num.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+  return `${pricePrefix}${num.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
 }
 
 function getActiveMarketSnapshot() {
   if (!dashboardData) return {};
   if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_market || {};
+  if (activeSymbol === "US30") return dashboardData.us30_market || {};
+  if (activeSymbol === "BTCUSD") return dashboardData.btcusd_market || {};
   return dashboardData.market || {};
 }
 
 function getActiveSignals() {
   if (!dashboardData) return [];
   if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_signals || [];
+  if (activeSymbol === "US30") return dashboardData.us30_signals || [];
+  if (activeSymbol === "BTCUSD") return dashboardData.btcusd_signals || [];
   return dashboardData.signals || [];
 }
 
 function getActiveInstrument() {
+  const cfg = getInstrumentConfig(activeSymbol);
   const m = getActiveMarketSnapshot();
-  const sym = activeSymbol === "GBP/USD" ? "GBP/USD" : (m.symbol || "EUR/USD");
-  const isFx = sym === "EUR/USD" || sym === "GBP/USD";
-  const tvSymbol = sym === "GBP/USD" ? "PEPPERSTONE:GBPUSD" : (isFx ? "PEPPERSTONE:EURUSD" : "OANDA:XAUUSD");
   return {
-    symbol: sym,
-    tvSymbol,
-    decimals: Number(m.decimals ?? (isFx ? 5 : 2)),
-    isFx,
+    ...cfg,
+    decimals: Number(m.decimals ?? cfg.decimals),
   };
 }
 
@@ -325,11 +391,8 @@ async function fetchBotData() {
 
 async function fetchLiveBrowserPrice() {
   const inst = getActiveInstrument();
-  const url = inst.isFx
-    ? "https://scanner.tradingview.com/forex/scan"
-    : "https://scanner.tradingview.com/cfd/scan";
   try {
-    const res = await fetch(url, {
+    const res = await fetch(inst.tvScanUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify({
@@ -373,6 +436,7 @@ function renderLiveHeaderPrice() {
   const inst = getActiveInstrument();
   const nameEl = document.getElementById("hdr-sym-name");
   if (nameEl) nameEl.textContent = inst.symbol;
+  document.title = `${inst.symbol} — Terminal`;
 
   if (!q) {
     document.getElementById("live-price").textContent = "--";
@@ -383,7 +447,7 @@ function renderLiveHeaderPrice() {
 
   const chg = Number(q.change_24h || 0);
   const priceEl = document.getElementById("live-price");
-  priceEl.textContent = formatInstrumentPrice(q.price, inst.decimals, inst.isFx);
+  priceEl.textContent = formatInstrumentPrice(q.price, inst.decimals, inst.isFx, inst.pricePrefix);
   priceEl.className = `mono ticker-val ${chg >= 0 ? "text-bull" : "text-bear"}`;
 
   const chgEl = document.getElementById("live-change");
@@ -407,7 +471,7 @@ function renderBotSnapshot() {
   biasEl.className = `mono bias-ind ${bias === "BULLISH" ? "text-bull" : bias === "BEARISH" ? "text-bear" : "muted"}`;
 
   const inst = getActiveInstrument();
-  const fp = (v) => (v != null ? formatInstrumentPrice(v, inst.decimals, inst.isFx) : "--");
+  const fp = (v) => (v != null ? formatInstrumentPrice(v, inst.decimals, inst.isFx, inst.pricePrefix) : "--");
   const i4h = m.indicators_4h || {};
   const i1h = m.indicators_1h || {};
   const i30 = m.indicators_30m || {};
@@ -417,7 +481,9 @@ function renderBotSnapshot() {
     m.spread != null
       ? inst.isFx || m.spread_unit === "pips"
         ? `${Number(m.spread).toFixed(1)} pips`
-        : `$${Number(m.spread).toFixed(2)}`
+        : m.spread_unit === "pts"
+          ? `${Number(m.spread).toFixed(1)} pts`
+          : `$${Number(m.spread).toFixed(2)}`
       : "--";
   const rows = [
     ["RSI / ADX (4H)", i4h.rsi != null ? `${i4h.rsi} / ${i4h.adx ?? "-"}` : "--"],
@@ -500,51 +566,59 @@ function parseSignalEngineLabel(timeframe = "", strategyName = "") {
 }
 
 function computeAutoSignalTrade(sig, lotSize = selectedLot) {
-  const dec = Number(sig.decimals ?? (sig.symbol === "EUR/USD" || sig.symbol === "GBP/USD" ? 5 : 2));
-  const isFx = sig.symbol === "EUR/USD" || sig.symbol === "GBP/USD" || dec >= 4;
-  const pipSize = isFx ? 0.0001 : 1.0;
+  const sigCfg = getInstrumentConfig(sig.symbol || activeSymbol);
+  const dec = Number(sig.decimals ?? sigCfg.decimals);
+  const unitSize = sigCfg.unitSize;
   const entry = Number(sig.entry) || 0;
   const sl = Number(sig.stop_loss) || 0;
   const tp = Number(sig.take_profit) || 0;
-  const slPips = Math.abs(entry - sl) / pipSize;
-  const tpPips = Math.abs(tp - entry) / pipSize;
-  const commPips = isFx ? Number(sig.commission_pips ?? 0.6) : 0;
-  const usdPerPip = isFx ? lotSize * 10 : lotSize * 100;
+  const direction = sig.direction || "BUY";
+  const slUnits = Math.abs(entry - sl) / unitSize;
+  const tpUnits = Math.abs(tp - entry) / unitSize;
+  const commUnits = sigCfg.isFx ? Number(sig.commission_pips ?? sigCfg.defaultCommUnits) : 0;
+  const usdPerUnit = lotSize * sigCfg.usdPerUnitPerLot;
 
   const autoOut = sig.auto_outcome || "OPEN";
   const beOut = sig.be_outcome || autoOut;
   let outcome = "OPEN";
-  let netPips = 0;
+  let netUnits = 0;
 
   if (autoOut === "TP_HIT") {
     outcome = "TP";
-    netPips = tpPips - commPips;
+    netUnits = tpUnits - commUnits;
   } else if (autoOut === "SL_HIT") {
     outcome = "SL";
-    netPips = -slPips - commPips;
+    netUnits = -slUnits - commUnits;
+  } else if (autoOut === "TIME_EXIT") {
+    const exitPx = Number(sig.exit_price ?? entry);
+    const rawUnits = (direction === "SELL" ? entry - exitPx : exitPx - entry) / unitSize;
+    netUnits = rawUnits - commUnits;
+    outcome = netUnits >= 0 ? "TP" : "SL";
   } else if (beOut === "BE_HIT") {
     outcome = "BE";
-    netPips = -commPips;
+    netUnits = -commUnits;
   }
 
-  const pnlUsd = outcome === "OPEN" ? 0 : netPips * usdPerPip;
+  const pnlUsd = outcome === "OPEN" ? 0 : netUnits * usdPerUnit;
   const numPrefix = sig.signal_num != null ? `#${sig.signal_num} ` : "";
 
   return {
     id: `auto_${sig.id}`,
     signalId: sig.id,
-    symbol: sig.symbol || activeSymbol,
+    symbol: sig.symbol || sigCfg.symbol,
+    unitLabel: sigCfg.unitLabel,
     isAuto: true,
     createdAt: sig.timestamp_utc || "",
     dateLabel: sig.timestamp_tehran || "--",
-    direction: sig.direction || "BUY",
+    direction,
     engine: parseSignalEngineLabel(sig.timeframe || "", sig.strategy_name || ""),
     outcome,
+    autoOutcome: autoOut,
     beOutcome: beOut,
     pnl: Number(pnlUsd.toFixed(2)),
-    netPips: Number(netPips.toFixed(1)),
-    slPips: Number(slPips.toFixed(1)),
-    tpPips: Number(tpPips.toFixed(1)),
+    netPips: Number(netUnits.toFixed(1)),
+    slPips: Number(slUnits.toFixed(1)),
+    tpPips: Number(tpUnits.toFixed(1)),
     note: `${numPrefix}${sig.strategy_name || ""}`.trim(),
   };
 }
@@ -581,22 +655,34 @@ function renderBotSignals(signals) {
           : `<span class="tag tag-bear mono">SELL</span>`;
 
       const autoTrade = computeAutoSignalTrade(s, selectedLot);
-      const dec = Number(s.decimals ?? (s.symbol === "EUR/USD" || s.symbol === "GBP/USD" ? 5 : 2));
-      const isFxSig = s.symbol === "EUR/USD" || s.symbol === "GBP/USD" || dec >= 4;
-      const fmtLvl = (v) => formatInstrumentPrice(v, dec, isFxSig);
+      const sigCfg = getInstrumentConfig(s.symbol || activeSymbol);
+      const dec = Number(s.decimals ?? sigCfg.decimals);
+      const fmtLvl = (v) => formatInstrumentPrice(v, dec, sigCfg.isFx, sigCfg.pricePrefix);
+      const uLbl = autoTrade.unitLabel;
+      const peakVal = Number(s.max_profit_pips ?? s.max_profit_pts ?? 0);
 
       let rowClass = "is-open";
+      let statusTopTag = "";
       let autoPill = `<span class="auto-pill open"><span class="pulse-dot soft"></span> در جریان (رصد خودکار)</span>`;
       if (s.auto_outcome === "TP_HIT") {
         rowClass = "is-win";
-        autoPill = `<span class="auto-pill win">🎯 تارگت · <span class="mono">+${autoTrade.netPips.toFixed(1)}p (${formatMoney(autoTrade.pnl)})</span></span>`;
+        statusTopTag = `<span class="tag tag-bull">تارگت خورد</span>`;
+        autoPill = `<span class="auto-pill win">🎯 سیگنال تارگت خورد · <span class="mono">+${autoTrade.netPips.toFixed(1)}${uLbl} (${formatMoney(autoTrade.pnl)})</span></span>`;
       } else if (s.auto_outcome === "SL_HIT") {
         rowClass = "is-loss";
-        const peakTxt = s.max_profit_pips > 0 ? ` · اوج +${Number(s.max_profit_pips).toFixed(1)}p` : "";
-        autoPill = `<span class="auto-pill loss">🛑 استاپ · <span class="mono">${autoTrade.netPips.toFixed(1)}p (${formatMoney(autoTrade.pnl)})</span>${escapeHtml(peakTxt)}</span>`;
+        statusTopTag = `<span class="tag tag-bear">استاپ خورد</span>`;
+        const peakTxt = peakVal > 0 ? ` · اوج +${peakVal.toFixed(1)}${uLbl}` : "";
+        autoPill = `<span class="auto-pill loss">🛑 سیگنال استاپ خورد · <span class="mono">${autoTrade.netPips.toFixed(1)}${uLbl} (${formatMoney(autoTrade.pnl)})</span>${escapeHtml(peakTxt)}</span>`;
+      } else if (s.auto_outcome === "TIME_EXIT") {
+        const isPos = autoTrade.pnl >= 0;
+        rowClass = isPos ? "is-win" : "is-loss";
+        statusTopTag = `<span class="tag ${isPos ? "tag-bull" : "tag-bear"}">خروج ساعتی</span>`;
+        const signedU = `${autoTrade.netPips >= 0 ? "+" : ""}${autoTrade.netPips.toFixed(1)}${uLbl}`;
+        autoPill = `<span class="auto-pill ${isPos ? "win" : "loss"}">⏱ خروج ساعتی · <span class="mono">${signedU} (${formatMoney(autoTrade.pnl)})</span></span>`;
       } else if (s.be_outcome === "BE_HIT") {
         rowClass = "";
-        autoPill = `<span class="auto-pill be">🛡️ ریسک‌فری (BE)</span>`;
+        statusTopTag = `<span class="tag tag-muted">ریسک‌فری</span>`;
+        autoPill = `<span class="auto-pill be">🛡️ سیگنال ریسک‌فری شد (BE)</span>`;
       }
 
       const beTag = s.auto_outcome === "SL_HIT" && s.be_outcome === "BE_HIT" ? `<span class="tag tag-accent mono">BE@1R</span>` : "";
@@ -613,6 +699,7 @@ function renderBotSignals(signals) {
               <strong style="font-size:12px">${escapeHtml(s.strategy_name)}</strong>
             </div>
             <div class="row-xs">
+              ${statusTopTag}
               ${beTag}
               ${manualTag}
               <span class="muted mono">${escapeHtml(s.timestamp_tehran)}</span>
@@ -1071,7 +1158,7 @@ function setupTradeForm() {
     if (confirm("کل تاریخچه ژورنال پاک شود؟")) {
       saveJournal([]);
       renderJournal();
-      if (dashboardData) renderBotSignals(dashboardData.signals || []);
+      if (dashboardData) renderBotSignals(getActiveSignals());
     }
   });
 }
@@ -1085,14 +1172,14 @@ function setupLotCalculator() {
 
   const recalc = () => {
     const inst = getActiveInstrument();
-    if (unitBadge) unitBadge.textContent = inst.isFx ? "Pip $10" : "100oz";
-    if (slLabel) slLabel.textContent = inst.isFx ? "استاپ (pips)" : "استاپ $";
+    if (unitBadge) unitBadge.textContent = inst.calcBadge;
+    if (slLabel) slLabel.textContent = inst.calcLabel;
 
     const b = Math.max(0, Number(bal.value) || 0);
     const p = Math.max(0, Number(rPct.value) || 0);
     const s = Math.max(0.1, Number(sl.value) || 0.1);
     const riskUsd = b * (p / 100);
-    const valuePerUnitPerLot = inst.isFx ? 10 : 100;
+    const valuePerUnitPerLot = inst.usdPerUnitPerLot;
     const lot = riskUsd / (s * valuePerUnitPerLot);
     document.getElementById("calc-lot-out").textContent = lot.toFixed(2);
     document.getElementById("calc-risk-usd").textContent = `$${riskUsd.toFixed(2)}`;
@@ -1114,10 +1201,10 @@ function buildLiveAiContext() {
   const recentSignals = getActiveSignals().slice(0, 5);
 
   const inst = getActiveInstrument();
-  return `تو دستیار تریدر فارکس (${inst.symbol}) هستی. به فارسی دقیق، کوتاه و بدون حاشیه جواب بده. فقط به اعداد واقعی زیر استناد کن:
+  return `تو دستیار تریدر حرفه‌ای (${inst.symbol}) هستی. به فارسی دقیق، کوتاه و بدون حاشیه جواب بده. فقط به اعداد واقعی زیر استناد کن:
 
 [بازار و قیمت]
-- قیمت ${inst.symbol}: ${q ? `${formatInstrumentPrice(q.price, inst.decimals, inst.isFx)} (${q.change_24h >= 0 ? "+" : ""}${q.change_24h}%, ${q.source})` : "نامشخص"}
+- قیمت ${inst.symbol}: ${q ? `${formatInstrumentPrice(q.price, inst.decimals, inst.isFx, inst.pricePrefix)} (${q.change_24h >= 0 ? "+" : ""}${q.change_24h}%, ${q.source})` : "نامشخص"}
 - آخرین آپدیت ربات: ${dashboardData?.updated_at_tehran || "--"} تهران
 - جهت کلان: ${m.htf_text || m.htf_bias || "--"} | وضعیت: ${m.reason_1h || "--"}
 - اسپرد و هشدار خبر: ${m.spread != null ? m.spread : "--"} | ${m.news_warning || m.spread_warning || "بدون هشدار"}
