@@ -50,13 +50,25 @@ def _safe_float(val: Any, digits: int = 2) -> Optional[float]:
         return None
 
 
+def is_retired_eurusd_5m_signal(sig: Any) -> bool:
+    """Return True for retired EUR/USD 5M VWAP pullback records (never affects US30)."""
+    if not isinstance(sig, dict):
+        return False
+    if sig.get("symbol", "EUR/USD") != "EUR/USD":
+        return False
+    tf = str(sig.get("timeframe", "")).upper()
+    name = str(sig.get("strategy_name", "")).upper()
+    return "5M" in tf or "5M" in name or "VWAP" in name
+
+
 def _load_local_history() -> Optional[Dict[str, Any]]:
     if os.path.exists(HISTORY_FILE):
         try:
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                data.setdefault("signals", [])
+                raw_sigs = data.get("signals", [])
+                data["signals"] = [s for s in raw_sigs if not is_retired_eurusd_5m_signal(s)]
                 data.setdefault("gbpusd_signals", [])
                 data.setdefault("news", [])
                 data.setdefault("news_updated_utc", "")
@@ -72,6 +84,7 @@ def _load_history() -> Dict[str, Any]:
     if is_mongo_enabled():
         remote = mongo_load_history()
         if remote is not None:
+            remote["signals"] = [s for s in remote.get("signals", []) if not is_retired_eurusd_5m_signal(s)]
             remote.setdefault("gbpusd_signals", [])
             remote.setdefault("gbpusd_market", {})
             return remote

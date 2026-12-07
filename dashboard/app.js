@@ -81,12 +81,24 @@ function getActiveMarketSnapshot() {
   return dashboardData.market || {};
 }
 
+function isRetiredSignalRecord(sig) {
+  if (!sig || typeof sig !== "object") return false;
+  const sym = sig.symbol || "EUR/USD";
+  if (sym === "NAS100") return true;
+  if (sym === "EUR/USD") {
+    const tf = String(sig.timeframe || "").toUpperCase();
+    const name = String(sig.strategy_name || "").toUpperCase();
+    return tf.includes("5M") || name.includes("5M") || name.includes("VWAP");
+  }
+  return false;
+}
+
 function getActiveSignals() {
   if (!dashboardData) return [];
-  if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_signals || [];
-  if (activeSymbol === "US30") return dashboardData.us30_signals || [];
-  if (activeSymbol === "BTCUSD") return dashboardData.btcusd_signals || [];
-  return dashboardData.signals || [];
+  if (activeSymbol === "GBP/USD") return (dashboardData.gbpusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
+  if (activeSymbol === "US30") return (dashboardData.us30_signals || []).filter((s) => !isRetiredSignalRecord(s));
+  if (activeSymbol === "BTCUSD") return (dashboardData.btcusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
+  return (dashboardData.signals || []).filter((s) => !isRetiredSignalRecord(s));
 }
 
 function getActiveInstrument() {

@@ -2161,6 +2161,50 @@ def test_dashboard_export_merges_us30_and_btcusd_from_indices_db(monkeypatch, tm
     assert written["market"]["symbol"] == "EUR/USD"
 
 
+def test_retired_eurusd_5m_records_purged_while_keeping_30m_and_us30(monkeypatch, tmp_path):
+    from data import mongo_store
+
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+    hist_path.write_text(
+        json.dumps(
+            {
+                "signals": [
+                    {"id": "eur_5m", "symbol": "EUR/USD", "timeframe": "H1 + 5M", "strategy_name": "پولبک روند + VWAP (5M)"},
+                    {"id": "eur_30m", "symbol": "EUR/USD", "timeframe": "H1 + 30M", "strategy_name": "شکست رنج آسیا (30M)"},
+                ],
+                "gbpusd_signals": [],
+                "us30_signals": [
+                    {"id": "us30_5m", "symbol": "US30", "timeframe": "H1 + 5M", "strategy_name": "پولبک روند + VWAP (5M)"}
+                ],
+                "market": {"symbol": "EUR/USD", "price": 1.085},
+                "news": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: False)
+    monkeypatch.setattr(dashboard_export, "_fetch_economic_news", lambda existing=None: [])
+
+    dashboard_export.refresh_dashboard_from_cache()
+    written = json.loads(out_path.read_text(encoding="utf-8"))
+    assert [s["id"] for s in written["signals"]] == ["eur_30m"]
+    assert [s["id"] for s in written["us30_signals"]] == ["us30_5m"]
+    assert dashboard_export.is_retired_eurusd_5m_signal({"symbol": "US30", "timeframe": "H1 + 5M", "strategy_name": "VWAP (5M)"}) is False
+
+    fake_signals_col = MagicMock()
+    fake_signals_col.delete_many.return_value = MagicMock(deleted_count=10)
+    fake_meta_col = MagicMock()
+    fake_meta_col.find_one.return_value = None
+    fake_db = {"signals": fake_signals_col, "dashboard_meta": fake_meta_col}
+    mongo_store._purge_retired_eurusd_5m(fake_db)
+    fake_signals_col.delete_many.assert_called_once()
+    fake_meta_col.update_one.assert_called_once()
+
+
 
 
 

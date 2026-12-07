@@ -44,11 +44,20 @@ jobs:
           if os.path.exists('dashboard_history.json'):
               with open('dashboard_history.json', 'r', encoding='utf-8') as f:
                   h = json.load(f)
+              raw_sigs = h.get('signals', []) or []
+              clean_sigs = [
+                  s for s in raw_sigs
+                  if not (
+                      isinstance(s, dict)
+                      and s.get('symbol', 'EUR/USD') == 'EUR/USD'
+                      and ('5M' in str(s.get('timeframe', '')).upper() or '5M' in str(s.get('strategy_name', '')).upper() or 'VWAP' in str(s.get('strategy_name', '')).upper())
+                  )
+              ]
               out = {
                   'updated_at_utc': h.get('news_updated_utc', ''),
                   'updated_at_tehran': h.get('updated_at_tehran', ''),
                   'market': h.get('market', {}),
-                  'signals': h.get('signals', []),
+                  'signals': clean_sigs,
                   'news': h.get('news', []),
               }
               for extra in ('gbpusd_market', 'gbpusd_signals', 'us30_market', 'us30_signals', 'btcusd_market', 'btcusd_signals'):
