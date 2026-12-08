@@ -63,12 +63,39 @@ def _get_db():
     return client[get_mongo_db_name()] if client is not None else None
 
 
+def _clear_false_sleep_20261208(db) -> None:
+    """One-time fix clearing false 2026-12-08 sleep stamp caused by delayed morning cron."""
+    try:
+        if db["dashboard_meta"].find_one({"_id": "cleanup_false_sleep_20261208_v1"}):
+            return
+        res = db["bot_state"].update_many(
+            {"data.last_sleep_session": "2026-12-08"},
+            {"$set": {"data.last_sleep_session": "", "data.last_sleep_date": ""}},
+        )
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db["dashboard_meta"].update_one(
+            {"_id": "cleanup_false_sleep_20261208_v1"},
+            {
+                "$set": {
+                    "done": True,
+                    "modified": int(getattr(res, "modified_count", 0)),
+                    "cleaned_at_utc": now_iso,
+                }
+            },
+            upsert=True,
+        )
+        logger.info(f"Cleared false 2026-12-08 sleep stamp (modified={getattr(res, 'modified_count', 0)}).")
+    except Exception as e:
+        logger.warning(f"False sleep stamp cleanup warning: {_mask_mongo_err(e)}")
+
+
 def mongo_load_state(state_key: str) -> Optional[Dict[str, Any]]:
     """Load state dict by key (e.g. 'state_eurusd.json') from MongoDB, or None if missing/unavailable."""
     db = _get_db()
     if db is None:
         return None
     try:
+        _clear_false_sleep_20261208(db)
         doc = db["bot_state"].find_one({"_id": state_key})
         if doc and isinstance(doc.get("data"), dict):
             return dict(doc["data"])

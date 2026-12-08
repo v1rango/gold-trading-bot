@@ -198,8 +198,8 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
 
     state_path = EURUSD_STATE_FILE if is_fx_only else None
 
-    # 1. End-of-day sleep check (+ Friday end-of-week report at 00:00 Tehran = Sat 00:00-00:25)
-    if now.hour == 0 and now.minute <= 25 and wd in (1, 2, 3, 4, 5):
+    # 1. End-of-day sleep check (+ Friday end-of-week report at 00:00-00:40 Tehran = Sat midnight)
+    if now.hour == 0 and now.minute <= 40 and wd in (1, 2, 3, 4, 5):
         _, should_deploy = send_sleep_if_needed(bot, state, now=now, state_path=state_path)
         if wd == 5:
             if send_weekly_report_if_needed(bot, state, now=now, state_path=state_path):

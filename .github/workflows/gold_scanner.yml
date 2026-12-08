@@ -6,8 +6,7 @@ on:
     - cron: '30,35,40,45,50,55 6 * * 1-5' # 10:00 - 10:25 AM Tehran -> Scan
     - cron: '*/5 7-19 * * 1-5'           # 10:30 AM - 23:25 PM Tehran -> Scan every 5 min
     - cron: '0,5,10,15,20,25 20 * * 1-5' # 23:30 - 23:55 PM Tehran -> Scan
-    - cron: '30 20 * * 1-5'              # 00:00 AM Tehran -> End-of-day report
-    - cron: '32 20 * * 5'                # Friday midnight (00:02 AM Tehran Sat) -> Weekly Performance Report
+    - cron: '30,35 20 * * 1-5'           # 00:00 - 00:05 AM Tehran -> EOD (+ Sat Weekly via --auto clock guard)
 
   # Triggered by cron-job.org every 5 minutes (auto_cron) OR manually via GitHub UI!
   workflow_dispatch:
@@ -79,11 +78,8 @@ jobs:
             else
               python scan_once.py --manual
             fi
-          elif [ "${{ github.event.schedule }}" = "32 20 * * 5" ]; then
-            python scan_once.py --weekly-report
-          elif [ "${{ github.event.schedule }}" = "30 20 * * 1-5" ]; then
-            python scan_once.py --sleep
           else
+            # All scheduled runs route through --auto so delayed GitHub crons respect the live Tehran clock
             python scan_once.py --auto
           fi
 

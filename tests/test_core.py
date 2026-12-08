@@ -2215,6 +2215,43 @@ def test_retired_eurusd_5m_records_purged_while_keeping_30m_and_us30(monkeypatch
     fake_gbp_col.delete_many.assert_called_once_with({"timestamp_utc": {"$lt": mongo_store.LAUNCH_CUTOFF_UTC}})
 
 
+def test_delayed_morning_cron_never_sends_sleep_and_clears_false_stamp(monkeypatch):
+    from data import mongo_store
+
+    fake_state_col = MagicMock()
+    fake_state_col.update_many.return_value = MagicMock(modified_count=1)
+    fake_meta_col = MagicMock()
+    fake_meta_col.find_one.return_value = None
+    mongo_store._clear_false_sleep_20261208({"bot_state": fake_state_col, "dashboard_meta": fake_meta_col})
+    fake_state_col.update_many.assert_called_once_with(
+        {"data.last_sleep_session": "2026-12-08"},
+        {"$set": {"data.last_sleep_session": "", "data.last_sleep_date": ""}},
+    )
+    fake_meta_col.update_one.assert_called_once()
+
+    bot = MagicMock(spec=TelegramBot)
+    bot.send_message.return_value = True
+    bot.get_main_keyboard.return_value = {}
+
+    called = {"sleep": 0, "scan": 0}
+    monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_GBPUSD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "load_state", lambda p=None: {})
+    monkeypatch.setattr(scan_once, "send_sleep_if_needed", lambda *a, **kw: (called.__setitem__("sleep", called["sleep"] + 1) or True, True))
+    monkeypatch.setattr(scan_once, "run_eurusd_scan", lambda *a, **kw: called.__setitem__("scan", called["scan"] + 1))
+
+    # 10:19 AM Tehran (delayed morning cron via --auto) must run scan, NOT sleep report
+    tue_1019 = config.TIMEZONE.localize(datetime(2026, 12, 8, 10, 19))
+    scan_once._run_auto_mode(bot, now=tue_1019)
+    assert called["sleep"] == 0 and called["scan"] == 1
+
+    # 00:35 AM Tehran (within 00:00-00:40 EOD window) triggers sleep check cleanly
+    wed_0035 = config.TIMEZONE.localize(datetime(2026, 12, 9, 0, 35))
+    scan_once._run_auto_mode(bot, now=wed_0035)
+    assert called["sleep"] == 1
+
+
 
 
 
