@@ -39,6 +39,14 @@ EUR Asian breakout (baseline FULL PF 1.05 @0.2p but IS 0.92) and GBP Squeeze
   selection-bias risk. The two winners' IS margins are thin, so forward
   (paper/live-signal) monitoring is essential before trusting size.
 
+## Round 5 (previously untested families) — all rejected
+
+Breakout-retest (EUR PF 0.71 / GBP 0.92 @0.5p FULL), SMC sweep+FVG
+(EUR IS PF 0.88 on only 41 trades; GBP PF 0.75), RSI-divergence fade
+(EUR PF 0.89; GBP IS PF 0.94). None passed the FULL+IS+OOS stressed gate;
+nothing from round 5 was integrated into the live scanner.
+Full tables: stage2_round5.md.
+
 ## Recommendation
 
 Run the two integrated engines forward and judge on live signals for 4-8 weeks.
