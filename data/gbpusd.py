@@ -82,7 +82,15 @@ def get_gbpusd_price() -> dict:
     """Get real-time Spot GBP/USD ECN quote."""
     res = fetch_fx_tv_ws_quote(GBPUSD_TV_SYMBOLS, GBPUSD_DECIMALS, GBPUSD_PIP, label="GBP/USD")
     if res and res["price"] > 0:
-        return res
+        if res.get("bid") is not None and res.get("ask") is not None:
+            return res
+        # TV gave price but no Bid/Ask: borrow spread from Swissquote so the
+        # risk guard can verify spread instead of blocking every entry.
+        res_sq = _get_gbpusd_swissquote_quote()
+        if res_sq and res_sq.get("bid") is not None and res_sq.get("ask") is not None:
+            return {**res, "bid": res_sq["bid"], "ask": res_sq["ask"],
+                    "spread_pips": res_sq.get("spread_pips")}
+        return res  # risk_guard (blocking mode) will surface the missing quote
 
     res_tv = _get_gbpusd_scanner_quote()
     res_sq = _get_gbpusd_swissquote_quote()

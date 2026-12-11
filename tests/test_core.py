@@ -1226,13 +1226,13 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     assert stats["net_pips"] == 5.0  # +15 - 10 + 0
     lots = {r["lot"]: r for r in stats["lot_breakdown"]}
     assert lots[0.01] == {"lot": 0.01, "profit_usd": 1.5, "loss_usd": 1.0, "net_usd": 0.5}
-    assert lots[0.02] == {"lot": 0.02, "profit_usd": 3.0, "loss_usd": 2.0, "net_usd": 1.0}
     assert lots[0.03] == {"lot": 0.03, "profit_usd": 4.5, "loss_usd": 3.0, "net_usd": 1.5}
+    assert lots[0.05] == {"lot": 0.05, "profit_usd": 7.5, "loss_usd": 5.0, "net_usd": 2.5}
 
     from bot.formatter import format_weekly_report
     msg = format_weekly_report(stats)
-    assert "0.01" in msg and "0.02" in msg and "0.03" in msg
-    assert "+$0.50" in msg and "+$1.00" in msg and "+$1.50" in msg
+    assert "0.01" in msg and "0.03" in msg and "0.05" in msg
+    assert "+$0.50" in msg and "+$1.50" in msg and "+$2.50" in msg
     assert "وضعیت نامعلوم: 1" in msg
 
     # Verify Friday 22:35 Tehran stays active (no early 10:30 PM sleep), and
@@ -2250,6 +2250,112 @@ def test_delayed_morning_cron_never_sends_sleep_and_clears_false_stamp(monkeypat
     wed_0035 = config.TIMEZONE.localize(datetime(2026, 12, 9, 0, 35))
     scan_once._run_auto_mode(bot, now=wed_0035)
     assert called["sleep"] == 1
+
+
+def test_gbpusd_period_stats_tp_sl_pnl_in_pips_and_r():
+    # Regression: GBP/USD must use FX pip math (0.0001, $10/pip/lot) like EUR/USD.
+    # Entry 1.2700, SL 20p below, TP 32p above (RR 1.6), commission 0.6p.
+    from strategies.weekly_report import _compute_period_stats
+
+    base = {
+        "symbol": "GBP/USD",
+        "timestamp_utc": "2026-12-08T10:00:00Z",
+        "entry": 1.2700,
+        "stop_loss": 1.2680,
+        "take_profit": 1.2732,
+        "rr_ratio": 1.6,
+        "commission_pips": 0.6,
+    }
+    start = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 9, tzinfo=timezone.utc)
+
+    tp = _compute_period_stats(
+        [dict(base, auto_outcome="TP_HIT", be_outcome="TP_HIT")], start, end, symbol="GBP/USD"
+    )
+    assert tp["net_pips"] == pytest.approx(31.4)
+    assert tp["net_r"] == pytest.approx(1.57)
+    assert tp["lot_breakdown"][0]["net_usd"] == pytest.approx(3.14)
+
+    sl = _compute_period_stats(
+        [dict(base, auto_outcome="SL_HIT", be_outcome="SL_HIT")], start, end, symbol="GBP/USD"
+    )
+    assert sl["net_pips"] == pytest.approx(-20.6)
+    assert sl["net_r"] == pytest.approx(-1.03)
+    assert sl["lot_breakdown"][0]["net_usd"] == pytest.approx(-2.06)
+
+
+def test_economic_calendar_includes_gbp_events(monkeypatch):
+    # Regression: GBP high-impact news must reach the GBP risk guard.
+    from data import dashboard_export as dm
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return [
+                {"country": "GBP", "impact": "High", "title": "UK CPI", "date": "2026-12-09T07:00:00Z",
+                 "forecast": "3.0%", "previous": "3.0%", "actual": ""},
+                {"country": "USD", "impact": "High", "title": "US CPI", "date": "2026-12-09T13:30:00Z",
+                 "forecast": "2.0%", "previous": "2.0%", "actual": ""},
+                {"country": "JPY", "impact": "High", "title": "BoJ", "date": "2026-12-09T03:00:00Z",
+                 "forecast": "", "previous": "", "actual": ""},
+            ]
+
+    monkeypatch.setattr(dm.requests, "get", lambda *a, **k: _Resp())
+    out = dm._fetch_economic_news([])
+    assert [(e["country"], e["title"]) for e in out] == [("GBP", "UK CPI"), ("USD", "US CPI")]
+
+
+def test_risk_guard_fail_closed_without_valid_bid_ask():
+    # Regression: blocking mode must block when Bid/Ask is missing/invalid,
+    # instead of silently allowing entry with an unverifiable spread.
+    from strategies.risk_guard import assess_market_risk
+
+    missing = assess_market_risk(
+        {"price": 1.27}, [], block_on_warning=True, pip_size=0.0001, max_spread_alert=1.8
+    )
+    assert missing["blocked"] is True
+    assert "Bid/Ask" in missing["block_reason"]
+
+    crossed = assess_market_risk(
+        {"bid": 1.2702, "ask": 1.2700}, [], block_on_warning=True, pip_size=0.0001, max_spread_alert=1.8
+    )
+    assert crossed["blocked"] is True
+
+    # Advisory mode (e.g. Gold) stays non-blocking as before.
+    advisory = assess_market_risk({"price": 4000.0}, [], block_on_warning=False)
+    assert advisory["blocked"] is False
+
+
+def test_fx_price_enriches_missing_bid_ask_from_swissquote(monkeypatch):
+    # TV quote without Bid/Ask must borrow spread from Swissquote fallback
+    # instead of fabricating bid=ask=price (which hid real spread).
+    from data import eurusd as eur_mod
+
+    monkeypatch.setattr(
+        eur_mod, "_get_eurusd_tv_ws_quote",
+        lambda: {"price": 1.085, "change_24h": 0.1, "source": "PEPPERSTONE:EURUSD"},
+    )
+    monkeypatch.setattr(
+        eur_mod, "_get_eurusd_swissquote_quote",
+        lambda: {"price": 1.085, "bid": 1.08501, "ask": 1.08503, "spread_pips": 0.2,
+                 "source": "Swissquote EUR/USD"},
+    )
+    out = eur_mod.get_eurusd_price()
+    assert out["bid"] == 1.08501 and out["ask"] == 1.08503
+    assert out["spread_pips"] == pytest.approx(0.2)
+
+
+def test_report_lots_and_news_windows_match_team_setup():
+    # Team trades fixed lots 0.01/0.03/0.05; agreed news blackout is +-15m.
+    from strategies.weekly_report import DEFAULT_LOTS
+
+    assert DEFAULT_LOTS == (0.01, 0.03, 0.05)
+    assert config.EURUSD_NEWS_BEFORE_MIN == 15
+    assert config.EURUSD_NEWS_AFTER_MIN == 15
+    assert config.GBPUSD_NEWS_BEFORE_MIN == 15
+    assert config.GBPUSD_NEWS_AFTER_MIN == 15
 
 
 

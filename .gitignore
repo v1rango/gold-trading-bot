@@ -6,5 +6,6 @@ __pycache__/
 bot.log
 state.json
 state_eurusd.json
+state_gbpusd.json
 dashboard_history.json
 .DS_Store

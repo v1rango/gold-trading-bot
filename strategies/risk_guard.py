@@ -37,10 +37,12 @@ def assess_market_risk(
     spread_warning = ""
     bid = price.get("bid")
     ask = price.get("ask")
+    quote_valid = False
     if bid is not None and ask is not None:
         try:
             raw_diff = float(ask) - float(bid)
             if raw_diff >= 0:
+                quote_valid = True
                 spread = round(raw_diff / pip_size, spread_digits)
                 if spread > max_spread_alert:
                     if is_pips:
@@ -49,6 +51,10 @@ def assess_market_risk(
                         spread_warning = f"⚠️ اسپرد بالا (${spread:.2f} > ${max_spread_alert:.2f})"
         except (TypeError, ValueError):
             pass
+    # Fail-closed for blocking modes (EUR/GBP): without a valid Bid/Ask spread
+    # cannot be verified, so entry must be blocked rather than silently allowed.
+    if not quote_valid and block_on_warning:
+        spread_warning = "⚠️ قیمت Bid/Ask ناموجود یا نامعتبر است — ورود مسدود"
 
     nearby_event: Optional[Dict[str, Any]] = None
     best_abs_min: Optional[float] = None

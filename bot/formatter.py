@@ -49,8 +49,8 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
     direction = sig.direction
     is_buy = direction == "BUY"
     sym = getattr(sig, "symbol", "XAU/USD") or "XAU/USD"
-    decimals = int(getattr(sig, "decimals", 5 if sym == "EUR/USD" else 2))
-    is_fx = sym == "EUR/USD" or decimals >= 4
+    decimals = int(getattr(sig, "decimals", 5 if sym in ("EUR/USD", "GBP/USD") else 2))
+    is_fx = sym in ("EUR/USD", "GBP/USD") or decimals >= 4
 
     dir_emoji = "📈" if is_buy else "📉"
     dir_text = "BUY | خرید" if is_buy else "SELL | فروش"
@@ -116,10 +116,10 @@ def format_manual_status(
     engine_note: str = "در حال رصد ۴ موتور معاملاتی (5M/15M/30M/1H) — فعلاً ستاپ باکیفیت آماده نیست.",
 ) -> str:
     """Format manual scan market report when no trade signal triggers."""
-    is_fx = symbol == "EUR/USD" or decimals >= 4
+    is_fx = symbol in ("EUR/USD", "GBP/USD") or decimals >= 4
     src = _clean_md_text(market_price.get("source", symbol))
     bid_ask = ""
-    if "bid" in market_price and "ask" in market_price:
+    if market_price.get("bid") is not None and market_price.get("ask") is not None:
         b = _format_price(float(market_price["bid"]), decimals, is_fx)
         a = _format_price(float(market_price["ask"]), decimals, is_fx)
         bid_ask = f"\nBid: {b} | Ask: {a}"

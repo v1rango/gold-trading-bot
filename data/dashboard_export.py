@@ -154,7 +154,7 @@ def _fetch_economic_news(existing_news: Optional[List[dict]] = None) -> List[dic
         for ev in raw_events:
             country = str(ev.get("country", "")).upper()
             impact = str(ev.get("impact", "")).strip()
-            if country not in ("USD", "EUR") or impact not in ("High", "Medium"):
+            if country not in ("USD", "EUR", "GBP") or impact not in ("High", "Medium"):
                 continue
 
             date_raw = ev.get("date", "")

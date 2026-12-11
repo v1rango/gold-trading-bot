@@ -72,8 +72,8 @@ EURUSD_COMMISSION_PIPS     = 0.6   # 0.6 pips round-turn commission equivalent o
 EURUSD_STOP_LEVEL_PIPS     = 1.0   # Trendo minimum SL/TP distance (0.0001)
 EURUSD_DAILY_MAX_LOSS_R    = 2.0   # Stop new auto entries for the day after -2.0R net realized loss
 EURUSD_MAX_SAME_DIR_OPEN   = 1     # Max concurrent open EUR/USD positions per direction
-EURUSD_NEWS_BEFORE_MIN     = 30    # Block entries 30m before High-impact EUR/USD news
-EURUSD_NEWS_AFTER_MIN      = 30    # Block entries 30m after High-impact EUR/USD news
+EURUSD_NEWS_BEFORE_MIN     = 15    # Block entries 15m before High-impact EUR/USD news
+EURUSD_NEWS_AFTER_MIN      = 15    # Block entries 15m after High-impact EUR/USD news
 EURUSD_STATE_FILE          = "state_eurusd.json"
 
 # ===== GBP/USD — استراتژی زن خیانتکار (1H BB/KC Squeeze Breakout, Trendo ECN) =====
@@ -94,8 +94,8 @@ GBPUSD_MAX_SL_PIPS         = 25.0  # 1H model SL cap (avg ~20.7p ≈ $6.20 at 0.
 GBPUSD_RR_RATIO            = 1.6
 GBPUSD_DAILY_MAX_LOSS_R    = 2.0
 GBPUSD_MAX_SAME_DIR_OPEN   = 1
-GBPUSD_NEWS_BEFORE_MIN     = 30
-GBPUSD_NEWS_AFTER_MIN      = 30
+GBPUSD_NEWS_BEFORE_MIN     = 15
+GBPUSD_NEWS_AFTER_MIN      = 15
 GBPUSD_STATE_FILE          = "state_gbpusd.json"
 
 # ===== Timezone =====

@@ -198,18 +198,26 @@ def fetch_fx_tv_ws_quote(
                     chp = ((price / float(prev_close)) - 1.0) * 100.0
                 else:
                     chp = 0.0
-                bid = float(q.get("bid") or price)
-                ask = float(q.get("ask") or price)
-                if ask < bid:
-                    bid, ask = ask, bid
-                return {
+                result = {
                     "price": round(price, decimals),
                     "change_24h": round(chp, 2),
-                    "bid": round(bid, decimals),
-                    "ask": round(ask, decimals),
-                    "spread_pips": round(max(0.0, ask - bid) / pip, 2),
                     "source": q.get("original_name", sym),
                 }
+                # Only expose Bid/Ask when the feed actually provides them;
+                # fabricating bid=ask=price would hide real spread from risk_guard.
+                bid_raw, ask_raw = q.get("bid"), q.get("ask")
+                if bid_raw not in (None, "") and ask_raw not in (None, ""):
+                    try:
+                        bid, ask = float(bid_raw), float(ask_raw)
+                    except (TypeError, ValueError):
+                        bid = ask = 0.0
+                    if bid > 0 and ask > 0:
+                        if ask < bid:
+                            bid, ask = ask, bid
+                        result["bid"] = round(bid, decimals)
+                        result["ask"] = round(ask, decimals)
+                        result["spread_pips"] = round(max(0.0, ask - bid) / pip, 2)
+                return result
     except Exception as e:
         logger.warning(f"TV WS {label} quote failed: {e}")
     finally:
@@ -275,7 +283,16 @@ def get_eurusd_price() -> dict:
     """Get exact real-time Spot EUR/USD quote."""
     res = _get_eurusd_tv_ws_quote()
     if res and res["price"] > 0:
-        return res
+        if res.get("bid") is not None and res.get("ask") is not None:
+            return res
+        # TV gave price but no Bid/Ask: borrow spread from Swissquote so the
+        # risk guard can verify spread instead of blocking every entry.
+        res_sq = _get_eurusd_swissquote_quote()
+        if res_sq and res_sq.get("bid") is not None and res_sq.get("ask") is not None:
+            res = {**res, "bid": res_sq["bid"], "ask": res_sq["ask"],
+                   "spread_pips": res_sq.get("spread_pips")}
+            return res
+        return res  # risk_guard (blocking mode) will surface the missing quote
 
     res_tv = _get_eurusd_tv_scanner_quote()
     res_sq = _get_eurusd_swissquote_quote()

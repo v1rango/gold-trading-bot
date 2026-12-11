@@ -17,7 +17,7 @@ from data.dashboard_export import _evaluate_open_signals, _load_history, _save_h
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LOTS: Tuple[float, ...] = (0.01, 0.02, 0.03)
+DEFAULT_LOTS: Tuple[float, ...] = (0.01, 0.03, 0.05)
 
 
 def get_trading_session_dt(now: Optional[datetime] = None) -> datetime:
@@ -88,10 +88,10 @@ def _compute_period_stats(
 ) -> Dict[str, Any]:
     """
     Compute TP/SL/BE/Open counts and dollar PnL per lot size for signals within [start_utc, end_utc].
-    On EUR/USD: 1.00 lot = $10/pip -> 0.01 lot = $0.10/pip.
+    On EUR/USD & GBP/USD: 1.00 lot = $10/pip -> 0.01 lot = $0.10/pip.
     On XAU/USD: 1.00 lot = $100 per $1 move -> 0.01 lot = $1.00 per $1 move.
     """
-    is_fx = symbol == "EUR/USD"
+    is_fx = symbol in ("EUR/USD", "GBP/USD")
     pip_size = 0.0001 if is_fx else 1.0
     usd_per_pip_per_lot = 10.0 if is_fx else 100.0
 
