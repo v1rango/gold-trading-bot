@@ -831,6 +831,7 @@ def run_ai_scan(
                 "spread_pips": round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])) / dec["unit"], 2),
                 "commission_pips": 0.6 if dec["decimals"] >= 4 else 10.0,
                 "ai_only": True,
+                "ai_model": AI_MODEL,
             }
             msg = format_ai_signal({**rec, "unit": dec["unit"], "confidence": dec["confidence"]}, price)
             if bot.send_message(msg, reply_markup=bot.get_main_keyboard(), chat_id=target_chat_id if is_manual else None):

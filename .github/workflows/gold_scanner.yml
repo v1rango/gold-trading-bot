@@ -70,6 +70,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Free-tier volume: Flash-Lite 500 RPD vs Hydrogen 20 RPD (AI Studio rate-limit page).
+          # Switch back to gemini-4-hydrogen here once billing is linked / a reduced schedule is chosen.
+          AI_MODEL: gemini-3.1-flash-lite
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.mode }}" = "auto_cron" ]; then
