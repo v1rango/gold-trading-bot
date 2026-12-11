@@ -37,7 +37,7 @@ from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
 from data.dashboard_export import refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_ai_scan, run_eurusd_scan, run_gbpusd_scan, run_gold_scan
+from strategies.scan_runner import run_ai_scan, run_btc_sweep_scan, run_eurusd_scan, run_gbpusd_scan, run_gold_scan
 from strategies.weekly_report import (
     generate_live_daily_stats,
     generate_live_weekly_stats,
@@ -226,6 +226,10 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
         run_ai_scan(bot, is_manual=False, now=now)
     except Exception as e:
         logger.warning(f"AI Price-Action auto scan warning (non-fatal): {e}")
+    try:
+        run_btc_sweep_scan(bot, is_manual=False, now=now)
+    except Exception as e:
+        logger.warning(f"BTC sweep auto scan warning (non-fatal): {e}")
     if ENABLE_GOLD_SIGNALS:
         gold_state = state if not is_fx_only else load_state()
         run_gold_scan(bot, is_manual=False, send_wakeup_msg=False, state=gold_state, now=now)
@@ -305,6 +309,10 @@ def main():
             run_ai_scan(bot, is_manual=args.manual)
         except Exception as e:
             logger.warning(f"AI Price-Action scan warning (non-fatal): {e}")
+        try:
+            run_btc_sweep_scan(bot, is_manual=args.manual)
+        except Exception as e:
+            logger.warning(f"BTC sweep scan warning (non-fatal): {e}")
         if ENABLE_GOLD_SIGNALS:
             gold_state = state if not is_fx else load_state()
             run_gold_scan(

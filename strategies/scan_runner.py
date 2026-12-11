@@ -89,6 +89,7 @@ from strategies.ai_price_action import (
     should_analyze,
     validate_decisions,
 )
+from strategies.btc_sweep_engine import BTC_SWEEP_STRATEGY_NAME, scan_btc_sweep_engine
 from data.dashboard_export import (
     _evaluate_open_signals,
     _load_history,
@@ -849,3 +850,148 @@ def run_ai_scan(
         except Exception as e:
             logger.warning(f"AI lifecycle alert warning: {e}")
     logger.info(f"AI scan done: batch={batch_key} analyzed={list(analyzable.keys())} accepted={len(accepted)}")
+
+
+# ── Coded BTC/USD 1H sweep engine (Stage-2 BTC search winner, RR 1:3) ────────
+
+_BTC_SWEEP_STATE_FILE = "state_btc_sweep.json"
+_BTC_SWEEP_HISTORY_FILE = "btc_sweep_history.json"
+
+
+def _load_json_list(path: str) -> list:
+    p = Path(path)
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception as e:
+            logger.warning(f"JSON list read warning ({path}): {e}")
+    return []
+
+
+def _save_json_list(path: str, records: list) -> None:
+    p = Path(path)
+    try:
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(records[-200:], ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+    except Exception as e:
+        logger.warning(f"JSON list save warning ({path}): {e}")
+
+
+def run_btc_sweep_scan(
+    bot: TelegramBot,
+    is_manual: bool = False,
+    target_chat_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> None:
+    """Fetch BTC 1H/5M, evaluate the coded 1H liquidity-sweep (RR 1:3), alert Telegram."""
+    df1h = calculate_indicators(get_btc_candles("1h", 350))
+    df5m = get_btc_candles("5m", 400)
+    price = get_btc_price()
+    now_utc = (
+        now.astimezone(timezone.utc)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=timezone.utc) if now is not None else None)
+    )
+    try:
+        news_items = get_economic_calendar()
+    except Exception:
+        news_items = []
+    risk_info = assess_market_risk(
+        price, news_items, now_utc=now_utc,
+        news_window_before_min=15, news_window_after_min=15,
+        max_spread_alert=BTC_MAX_SPREAD_USD, pip_size=1.0, spread_digits=2,
+        currencies=("USD",), block_on_warning=True,
+    )
+    if risk_info.get("blocked"):
+        candidates, reason = [], f"ورود مسدود شد: {risk_info['block_reason']}"
+        logger.info(f"BTC sweep blocked by risk guard: {risk_info['block_reason']}")
+    else:
+        candidates, reason = scan_btc_sweep_engine(
+            df1h, live_price=price["price"], now_utc=now_utc,
+            bid_price=price.get("bid"), ask_price=price.get("ask"),
+        )
+
+    lifecycle_events: list = []
+    sent_any = False
+    with _STATE_LOCK:
+        state = load_state(_BTC_SWEEP_STATE_FILE)
+        history = _load_json_list(_BTC_SWEEP_HISTORY_FILE)
+        if history:
+            try:
+                lifecycle_events = _evaluate_open_signals(history, df5m, active_symbol="BTC/USD")
+            except Exception as e:
+                logger.warning(f"BTC sweep evaluate warning: {e}")
+        has_open = any(r.get("auto_outcome", "OPEN") == "OPEN" for r in history)
+        for sig in candidates:
+            same_bar = bool(sig.candle_ts and state.get("last_engine_bar", {}).get(sig.strategy_name) == sig.candle_ts)
+            allowed, skip_msg = (not same_bar and not has_open), ""
+            if same_bar:
+                skip_msg = f"تکراری برای کندل {sig.candle_ts}"
+            elif has_open:
+                skip_msg = "یک پوزیشن باز BTC فعال است"
+            else:
+                last_iso = state.get("last_dir_utc", {}).get(sig.direction)
+                if last_iso:
+                    try:
+                        last_dt = datetime.fromisoformat(last_iso)
+                        if last_dt.tzinfo is None:
+                            last_dt = last_dt.replace(tzinfo=timezone.utc)
+                        ref = now_utc or datetime.now(timezone.utc)
+                        if (ref - last_dt).total_seconds() / 60.0 < 60:
+                            allowed = False
+                            skip_msg = "کول‌داون ۶۰ دقیقه‌ای"
+                    except Exception:
+                        pass
+            if not allowed:
+                if is_manual:
+                    preview = "📋 پیش‌نمایش اسکن دستی (قبلاً ثبت شده)\n━━━━━━━━━━━━━━\n" + format_signal(sig, price, risk_info=risk_info)
+                    bot.send_message(preview, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+                    sent_any = True
+                    break
+                logger.info(f"Skipped BTC sweep {sig.direction}: {skip_msg}")
+                continue
+            next_num = int(state.get("last_signal_num", 0)) + 1
+            sig.signal_num = next_num
+            msg = format_signal(sig, price, risk_info=risk_info)
+            if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id if is_manual else None):
+                state["last_signal_num"] = next_num
+                state.setdefault("last_engine_bar", {})[sig.strategy_name] = sig.candle_ts
+                state.setdefault("last_dir_utc", {})[sig.direction] = (now_utc or datetime.now(timezone.utc)).isoformat()
+                ts_iso = (now_utc or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                history.insert(0, {
+                    "id": hashlib.sha1(f"BTC/USD|{sig.candle_ts}|{sig.direction}|{sig.entry}".encode()).hexdigest()[:12],
+                    "symbol": "BTC/USD", "decimals": BTC_DECIMALS, "signal_num": next_num,
+                    "timestamp_utc": ts_iso,
+                    "timestamp_tehran": (now_utc or datetime.now(timezone.utc)).astimezone(TIMEZONE).strftime("%Y-%m-%d %H:%M"),
+                    "strategy_name": sig.strategy_name, "timeframe": sig.timeframe,
+                    "direction": sig.direction, "entry": sig.entry,
+                    "stop_loss": sig.stop_loss, "take_profit": sig.take_profit,
+                    "rr_ratio": sig.rr_ratio, "win_probability": sig.win_probability,
+                    "reasons": [f"{c.name}: {c.detail}" for c in sig.checks if c.passed],
+                    "auto_outcome": "OPEN",
+                    "spread_pips": round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])), 2),
+                })
+                has_open = True
+                sent_any = True
+                logger.info(f"BTC sweep signal sent: #{next_num} {sig.direction} entry={sig.entry} TP={sig.take_profit} SL={sig.stop_loss}")
+                break
+        save_state(state, _BTC_SWEEP_STATE_FILE)
+        _save_json_list(_BTC_SWEEP_HISTORY_FILE, history)
+
+    for ev in lifecycle_events:
+        try:
+            bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+        except Exception as e:
+            logger.warning(f"BTC sweep lifecycle alert warning: {e}")
+
+    if not sent_any and is_manual:
+        bot.send_message(
+            format_manual_status(price, df1h.iloc[-1], reason, symbol="BTC/USD", decimals=BTC_DECIMALS,
+                                 engine_note="موتور کدی BTC: سویپ نقدینگی 1H با RR 1:3 (07-21 UTC)"),
+            reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id,
+        )
+    elif not sent_any:
+        logger.info(f"BTC sweep scan finished silently | {reason}")

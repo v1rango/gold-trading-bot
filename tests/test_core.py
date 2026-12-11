@@ -465,6 +465,7 @@ def test_scan_once_wakeup_disabled_and_sleep_dedup(monkeypatch, tmp_path):
     monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
     monkeypatch.setattr(scan_runner, "scan_all_engines", lambda *a, **kw: ([], "خنثی", "ok"))
     monkeypatch.setattr(scan_runner, "export_dashboard_snapshot", lambda **kw: None)
+    monkeypatch.setattr(scan_once, "run_btc_sweep_scan", lambda *a, **kw: None)
 
     scan_once._run_auto_mode(bot, now=thursday_morning)
     assert bot.send_message.call_count == 1  # No wakeup message sent
@@ -523,6 +524,7 @@ def test_scan_once_cli_wakeup_and_sleep_write_github_output_and_dedup(monkeypatc
     monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
     monkeypatch.setattr(scan_runner, "scan_all_engines", lambda *a, **kw: ([], "خنثی", "ok"))
     monkeypatch.setattr(scan_runner, "export_dashboard_snapshot", lambda **kw: None)
+    monkeypatch.setattr(scan_once, "run_btc_sweep_scan", lambda *a, **kw: None)
 
     # --wakeup no longer sends any wakeup message
     monkeypatch.setattr(sys, "argv", ["scan_once.py", "--wakeup"])
@@ -1258,6 +1260,7 @@ def test_weekly_report_lot_pnl_and_friday_auto_dedup(monkeypatch, tmp_path):
     monkeypatch.setattr(scan_once, "get_eurusd_5m", lambda limit=1500: pd.DataFrame())
     monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: True)
     monkeypatch.setattr(scan_once, "run_eurusd_scan", lambda *a, **kw: None)
+    monkeypatch.setattr(scan_once, "run_btc_sweep_scan", lambda *a, **kw: None)
     monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
     monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
 
@@ -2268,6 +2271,7 @@ def test_delayed_morning_cron_never_sends_sleep_and_clears_false_stamp(monkeypat
     monkeypatch.setattr(scan_once, "load_state", lambda p=None: {})
     monkeypatch.setattr(scan_once, "send_sleep_if_needed", lambda *a, **kw: (called.__setitem__("sleep", called["sleep"] + 1) or True, True))
     monkeypatch.setattr(scan_once, "run_eurusd_scan", lambda *a, **kw: called.__setitem__("scan", called["scan"] + 1))
+    monkeypatch.setattr(scan_once, "run_btc_sweep_scan", lambda *a, **kw: None)
 
     # 10:19 AM Tehran (delayed morning cron via --auto) must run scan, NOT sleep report
     tue_1019 = config.TIMEZONE.localize(datetime(2026, 12, 8, 10, 19))
@@ -2550,3 +2554,33 @@ def test_format_ai_signal_label_and_lots():
     assert msg.startswith("🧪 تحلیل تستی گوگل (AI Price Action)")
     assert "0.01:" in msg and "0.03:" in msg and "0.05:" in msg
     assert "10.0 pips" in msg
+
+
+def test_btc_sweep_engine_sell_rr3_setup():
+    from strategies.btc_sweep_engine import scan_btc_sweep_engine
+
+    df = _make_eurusd_indicator_df(300, "1h", bullish=True, start_utc="2026-11-13 00:00:00")
+    for _col in ("open", "close", "high", "low", "ema_20", "ema_50", "ema_200", "vwap",
+                 "bb_upper", "bb_middle", "bb_lower"):
+        df[_col] = df[_col] + 64000.0
+    df["atr"] = 400.0
+    df["volume"] = 200.0
+    prev_hi = float(df.iloc[-50:-2]["high"].max())
+    df.iloc[-2, df.columns.get_loc("open")] = prev_hi - 50.0
+    df.iloc[-2, df.columns.get_loc("high")] = prev_hi + 100.0
+    df.iloc[-2, df.columns.get_loc("close")] = prev_hi - 80.0
+    df.iloc[-2, df.columns.get_loc("low")] = prev_hi - 280.0
+    df.iloc[-2, df.columns.get_loc("rsi")] = 60.0
+    df.iloc[-2, df.columns.get_loc("volume")] = 300.0
+    close_px = float(df.iloc[-2]["close"])
+    now_eval = (df.index[-2] + pd.Timedelta(minutes=65)).to_pydatetime().replace(tzinfo=timezone.utc)
+    sigs, reason = scan_btc_sweep_engine(
+        df, live_price=close_px, now_utc=now_eval,
+        bid_price=close_px - 5.0, ask_price=close_px + 5.0,
+    )
+    assert len(sigs) == 1, reason
+    sig = sigs[0]
+    assert sig.direction == "SELL" and sig.symbol == "BTC/USD"
+    assert sig.rr_ratio == 3.0
+    assert sig.entry == pytest.approx(close_px - 5.0, abs=0.01)  # SELL filled on Bid
+    assert (sig.stop_loss - sig.entry) == pytest.approx(480.0, abs=0.01)  # 1.2 * ATR400

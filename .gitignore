@@ -9,5 +9,7 @@ state_eurusd.json
 state_gbpusd.json
 state_ai.json
 ai_history.json
+state_btc_sweep.json
+btc_sweep_history.json
 dashboard_history.json
 .DS_Store

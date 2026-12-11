@@ -58,6 +58,8 @@ jobs:
             state_gbpusd.json
             state_ai.json
             ai_history.json
+            state_btc_sweep.json
+            btc_sweep_history.json
             dashboard_history.json
           key: bot-state-${{ github.run_id }}
           restore-keys: |
@@ -99,6 +101,8 @@ jobs:
             state_gbpusd.json
             state_ai.json
             ai_history.json
+            state_btc_sweep.json
+            btc_sweep_history.json
             dashboard_history.json
           key: bot-state-${{ github.run_id }}
 
