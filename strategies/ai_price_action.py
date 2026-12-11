@@ -53,6 +53,29 @@ def _last_indicators(df: pd.DataFrame) -> dict:
     return out
 
 
+def compute_key_levels(df_daily_closed: pd.DataFrame, live_price: float, decimals: int) -> dict:
+    """Nearest multi-week swing support/resistance from CLOSED daily bars.
+
+    Fixes the failure mode where the model targets through a major level it
+    cannot see in the 30M/1H snapshot window (e.g. a 3-month unbroken low).
+    """
+    out: dict = {}
+    if df_daily_closed is None or len(df_daily_closed) < 20 or not live_price:
+        return out
+    from strategies.indicators import find_swing_levels
+
+    supports, resistances = find_swing_levels(df_daily_closed, lookback=90, decimals=decimals)
+    below = [s for s in supports if s < live_price]
+    above = [r for r in resistances if r > live_price]
+    if below:
+        out["nearest_support_below"] = max(below)
+        out["supports_nearest_first"] = sorted(below, reverse=True)[:3]
+    if above:
+        out["nearest_resistance_above"] = min(above)
+        out["resistances_nearest_first"] = sorted(above)[:3]
+    return out
+
+
 def _candles_tail(df: pd.DataFrame, n: int, decimals: int) -> list:
     closed = df.iloc[:-1].tail(n)  # exclude forming bar
     rows = []
@@ -74,6 +97,7 @@ def build_snapshot(
     price_info: dict,
     upcoming_news: list,
     now_utc: Optional[datetime] = None,
+    df_daily: Optional[pd.DataFrame] = None,
 ) -> dict:
     """Compact, token-lean snapshot of CLOSED candles only (forming bar excluded)."""
     spec = AI_SYMBOL_SPECS[symbol_key]
@@ -92,6 +116,10 @@ def build_snapshot(
     if df1h is not None and len(df1h) >= 2:
         snap["candles_1h"] = _candles_tail(df1h, 36, dec)
         snap["indicators_1h_last_closed"] = _last_indicators(df1h)
+    if df_daily is not None and len(df_daily) >= 21 and price_info.get("price"):
+        levels = compute_key_levels(df_daily.iloc[:-1], float(price_info["price"]), dec)
+        if levels:
+            snap["key_levels_daily"] = levels
     # Day-range position from today's closed 30M bars (UTC day)
     try:
         closed30 = df30.iloc[:-1]
@@ -140,6 +168,7 @@ Judge ONLY from price structure: swing highs/lows, trend (HH/HL vs LH/LL), break
 Rules:
 - Default is NONE. Only output BUY/SELL with a complete setup: clear structure, a confirmation candle, entry near current live price, stop_loss beyond the structural invalidation, take_profit at a real opposing level with reward/risk >= 1.5.
 - NEVER trade (NONE) in the middle of a range, into high-impact news within 15 minutes, or when the setup needs hope instead of confirmation.
+- take_profit must be AT or BEFORE the nearest major daily swing level in key_levels_daily (support below for SELL, resistance above for BUY). Never target through an unbroken multi-week support/resistance.
 - confidence must be honest (0-100). If in doubt, NONE.
 - For NONE, still return numeric entry/stop_loss/take_profit (use live price for all three).
 - reason: max 20 words, in Persian.
@@ -233,6 +262,14 @@ def validate_decisions(payload: dict, contexts: dict) -> list:
             continue
         rr = reward_units / risk_units if risk_units > 0 else 0.0
         if rr < 1.3:
+            continue
+        # Never let the model target through a major daily swing level.
+        tol = 0.25 * atr30 if atr30 > 0 else 0.0
+        support_below = ctx.get("support_below")
+        resistance_above = ctx.get("resistance_above")
+        if action == "SELL" and support_below is not None and tp < float(support_below) - tol:
+            continue
+        if action == "BUY" and resistance_above is not None and tp > float(resistance_above) + tol:
             continue
         decimals = spec["decimals"]
         accepted.append({

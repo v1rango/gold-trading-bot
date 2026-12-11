@@ -2584,3 +2584,31 @@ def test_btc_sweep_engine_sell_rr3_setup():
     assert sig.rr_ratio == 3.0
     assert sig.entry == pytest.approx(close_px - 5.0, abs=0.01)  # SELL filled on Bid
     assert (sig.stop_loss - sig.entry) == pytest.approx(480.0, abs=0.01)  # 1.2 * ATR400
+
+
+def test_ai_key_levels_guard_rejects_tp_through_major_support():
+    from strategies.ai_price_action import build_snapshot, compute_key_levels, validate_decisions
+
+    # Daily frame with a recurring unbroken floor at 1.28000
+    idx = pd.date_range("2026-09-01", periods=70, freq="D")
+    daily = pd.DataFrame(index=idx)
+    daily["open"] = 1.2900
+    daily["close"] = 1.2900
+    daily["high"] = 1.2920
+    daily["low"] = 1.2880
+    daily.iloc[10, daily.columns.get_loc("low")] = 1.2800
+    daily.iloc[35, daily.columns.get_loc("low")] = 1.2800
+    levels = compute_key_levels(daily, live_price=1.29201, decimals=5)
+    assert levels["nearest_support_below"] == pytest.approx(1.2800, abs=1e-5)
+
+    ctx = {"GBPUSD": {"live_price": 1.29201, "atr30": 0.0012, "min_confidence": 60,
+                      "support_below": 1.2890, "resistance_above": None}}
+    base = {"action": "SELL", "confidence": 70, "entry": 1.29207,
+            "stop_loss": 1.29450, "take_profit": 1.28880, "reason": "x"}
+    assert len(validate_decisions({"symbols": {"GBPUSD": base}}, ctx)) == 1
+    through = {**base, "take_profit": 1.28850}  # below support beyond tolerance
+    assert validate_decisions({"symbols": {"GBPUSD": through}}, ctx) == []
+
+    df30 = _make_eurusd_indicator_df(120, "30min", bullish=True, start_utc="2026-11-20 00:00:00")
+    snap = build_snapshot("EURUSD", df30, df30, {"price": 1.29201}, [], df_daily=daily)
+    assert snap["key_levels_daily"]["nearest_support_below"] == pytest.approx(1.2800, abs=1e-5)

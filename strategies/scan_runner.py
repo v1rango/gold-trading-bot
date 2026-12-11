@@ -748,10 +748,22 @@ def run_ai_scan(
             logger.info(f"AI scan: batch {batch_key} exhausted retries; bars marked done.")
             return
 
-        snapshots = {
-            key: build_snapshot(key, ctx["df30"], ctx["df1h"], ctx["price"], _upcoming(), now_utc=now_utc)
-            for key, ctx in analyzable.items()
+        # Daily frames only for analyzable symbols (key swing levels for the model).
+        _daily_fetchers = {
+            "EURUSD": lambda: resample_ohlcv(get_eurusd_1h(1500), "1D"),
+            "GBPUSD": lambda: resample_ohlcv(get_gbpusd_1h(1500), "1D"),
+            "BTCUSD": lambda: resample_ohlcv(get_btc_candles("1h", 1500), "1D"),
         }
+        snapshots = {}
+        for key, ctx in analyzable.items():
+            try:
+                df_daily = _daily_fetchers[key]()
+            except Exception as e:
+                logger.warning(f"AI {key} daily fetch warning (key levels unavailable): {e}")
+                df_daily = None
+            snapshots[key] = build_snapshot(
+                key, ctx["df30"], ctx["df1h"], ctx["price"], _upcoming(), now_utc=now_utc, df_daily=df_daily
+            )
 
     # --- Gemini call OUTSIDE the lock (slow network) ---
     try:
@@ -775,6 +787,8 @@ def run_ai_scan(
             "live_price": float(ctx["price"]["price"]),
             "atr30": float(ctx["df30"].iloc[-2]["atr"]) if "atr" in ctx["df30"].columns else 0.0,
             "min_confidence": AI_MIN_CONFIDENCE,
+            "support_below": (snapshots.get(key, {}).get("key_levels_daily") or {}).get("nearest_support_below"),
+            "resistance_above": (snapshots.get(key, {}).get("key_levels_daily") or {}).get("nearest_resistance_above"),
         }
         for key, ctx in analyzable.items()
     }
