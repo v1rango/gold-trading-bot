@@ -117,6 +117,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="US30 engine backtest (indices_bot code, read-only)")
     ap.add_argument("--ym-m5", default=str(REPO_ROOT / "mt5_data" / "YM_M5.csv.gz"))
     ap.add_argument("--outdir", default=str(REPO_ROOT / "research"))
+    ap.add_argument("--hold-days", type=int, default=2, help="flat at NY15:30 this many days after entry (live tracker: no flat)")
+    ap.add_argument("--allow-overlap", action="store_true", help="live-like: no one-position restriction (dedup cooldown only)")
+    ap.add_argument("--tag", default="", help="output filename tag")
     args = ap.parse_args()
 
     raw5 = load_m5(Path(args.ym_m5))
@@ -147,7 +150,7 @@ def main() -> None:
         hm = ny.hour * 60 + ny.minute
         if ny.weekday() >= 5 or not (570 <= hm < 930):
             continue
-        if busy_until is not None and t_eval <= busy_until:
+        if not args.allow_overlap and busy_until is not None and t_eval <= busy_until:
             continue
         s1h, hpos = h1_slice_at(t_eval)
         if s1h is None:
@@ -195,8 +198,8 @@ def main() -> None:
         if fill_pos >= len(idx5):
             break
         fill_raw = float(raw5.iloc[fill_pos]["open"])
-        # flat at NY 15:30 two days later
-        flat_ny_date = (ny + pd.Timedelta(days=2)).date()
+        # flat at NY 15:30 --hold-days later
+        flat_ny_date = (ny + pd.Timedelta(days=args.hold_days)).date()
         deadline = pd.Timestamp(f"{flat_ny_date} 15:30").tz_localize(NY_TZ).tz_convert("UTC").tz_localize(None)
         end_pos = min(len(idx5), int(np.searchsorted(idx5.values, np.datetime64(deadline))) + 1)
         future = raw5.iloc[fill_pos:end_pos]
@@ -252,8 +255,9 @@ def main() -> None:
     lines.append("")
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    (outdir / "us30_backtest.json").write_text(json.dumps({"report": report, "trades": trades}, indent=2), encoding="utf-8")
-    (outdir / "us30_backtest.md").write_text("\n".join(lines), encoding="utf-8")
+    _tag = f"_{args.tag}" if args.tag else ""
+    (outdir / f"us30_backtest{_tag}.json").write_text(json.dumps({"report": report, "trades": trades}, indent=2), encoding="utf-8")
+    (outdir / f"us30_backtest{_tag}.md").write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
 
 
