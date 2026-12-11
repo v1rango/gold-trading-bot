@@ -47,6 +47,16 @@ Breakout-retest (EUR PF 0.71 / GBP 0.92 @0.5p FULL), SMC sweep+FVG
 nothing from round 5 was integrated into the live scanner.
 Full tables: stage2_round5.md.
 
+## Round 6 (user's discretionary impulse-fade idea) — rejected as formalized
+
+Formalized: 1h impulse >=2.5xATR15 on 15M, then range (span<=1.2xATR15) +
+counter-close, fade to 50% impulse retracement. EUR PF 0.82 FULL @0.2p
+(IS 0.68 / OOS 1.16); GBP PF 0.96 FULL (IS 1.06 / OOS 0.79). Opposite IS/OOS
+signs = unstable; nothing integrated. Note the formalization's median
+impulse threshold is only ~14p (EUR) / ~18p (GBP) per hour — likely far
+below the discretionary eyeball definition, and the 50%-retracement target
+is a guess where the original idea has no target. Full tables: stage2_round6.md.
+
 ## Recommendation
 
 Run the two integrated engines forward and judge on live signals for 4-8 weeks.
