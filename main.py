@@ -33,7 +33,7 @@ from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
 from data.news import fetch_news
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_eurusd_scan, run_gbpusd_scan, run_gold_scan
+from strategies.scan_runner import run_ai_scan, run_eurusd_scan, run_gbpusd_scan, run_gold_scan
 from strategies.weekly_report import (
     generate_live_daily_stats,
     generate_live_weekly_stats,
@@ -67,6 +67,10 @@ def scan_market(is_manual: bool = False, target_chat_id: str | None = None) -> N
                 )
             except Exception as gbp_exc:
                 logger.warning(f"GBP/USD scan warning (non-fatal): {gbp_exc}")
+        try:
+            run_ai_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
+        except Exception as ai_exc:
+            logger.warning(f"AI Price-Action scan warning (non-fatal): {ai_exc}")
         if ENABLE_GOLD_SIGNALS:
             run_gold_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
     except Exception as exc:

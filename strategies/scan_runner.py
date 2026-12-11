@@ -1,15 +1,27 @@
 """
 Shared scan pipeline used by both scan_once.py (GitHub Actions) and main.py (daemon).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 import logging
+from pathlib import Path
 import threading
 from typing import Optional
 
 from config import (
+    AI_HISTORY_FILE,
+    AI_MIN_CONFIDENCE,
+    AI_MODEL,
+    AI_STATE_FILE,
+    AI_THINKING_LEVEL,
+    BTC_DECIMALS,
+    BTC_MAX_SPREAD_USD,
+    ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
+    GEMINI_API_KEY,
     EURUSD_DAILY_MAX_LOSS_R,
     EURUSD_DECIMALS,
     EURUSD_MAX_SPREAD_PIPS,
@@ -36,9 +48,11 @@ from data.eurusd import (
     get_eurusd_5m,
     get_eurusd_price,
 )
+from data.btc import get_btc_candles, get_btc_price
 from data.gbpusd import (
     get_gbpusd_1h,
     get_gbpusd_15m,
+    get_gbpusd_30m,
     get_gbpusd_5m,
     get_gbpusd_price,
 )
@@ -66,7 +80,14 @@ from strategies.multi_engine import (
 from strategies.risk_guard import assess_market_risk
 from bot.telegram_bot import TelegramBot
 from bot.formatter import (
-    format_signal, format_manual_status, format_lifecycle_event,
+    format_ai_signal, format_signal, format_manual_status, format_lifecycle_event,
+)
+from strategies.ai_price_action import (
+    AI_STRATEGY_NAME,
+    build_snapshot,
+    call_gemini_batch,
+    should_analyze,
+    validate_decisions,
 )
 from data.dashboard_export import (
     _evaluate_open_signals,
@@ -553,3 +574,277 @@ def run_gbpusd_scan(
         logger.info("Manual GBP/USD scan status sent to Telegram.")
     elif not sent_any:
         logger.info(f"GBP/USD ({GBPUSD_STRATEGY_NAME}) scan finished silently | {htf_text} | {reason}")
+
+
+# ── AI Price-Action test engine (Gemini batch, bar-close triggered) ──────────
+
+_AI_WINDOWS_UTC = {"EURUSD": (7, 16), "GBPUSD": (7, 17), "BTCUSD": (7, 21)}
+_AI_LABELS = {"EURUSD": "EUR/USD", "GBPUSD": "GBP/USD", "BTCUSD": "BTC/USD"}
+
+
+def _load_ai_history() -> list:
+    p = Path(AI_HISTORY_FILE)
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception as e:
+            logger.warning(f"AI history read warning: {e}")
+    return []
+
+
+def _save_ai_history(records: list) -> None:
+    p = Path(AI_HISTORY_FILE)
+    try:
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(records[-200:], ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+    except Exception as e:
+        logger.warning(f"AI history save warning: {e}")
+
+
+def run_ai_scan(
+    bot: TelegramBot,
+    is_manual: bool = False,
+    target_chat_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> None:
+    """Batch Gemini Price-Action analysis on each newly closed 30M bar (EUR/GBP/BTC).
+
+    Trigger/dedup: only when a symbol's last CLOSED 30M bar is new since the
+    last analyzed bar and still fresh (<=20 min old). Stale bars are marked
+    done and skipped — a delayed GitHub wake never chases an old setup.
+    """
+    if not ENABLE_AI_SIGNALS or not GEMINI_API_KEY:
+        logger.info("AI engine disabled (flag off or GEMINI_API_KEY unset); skipping.")
+        return
+    now_utc = (
+        now.astimezone(timezone.utc)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=timezone.utc) if now is not None else datetime.now(timezone.utc))
+    )
+    try:
+        news_items = get_economic_calendar()
+    except Exception:
+        news_items = []
+
+    def _upcoming(minutes: int = 60) -> list:
+        out = []
+        for ev in news_items or []:
+            if str(ev.get("impact", "")).strip() != "High" or not ev.get("date_utc"):
+                continue
+            try:
+                ev_dt = datetime.fromisoformat(str(ev["date_utc"]).replace("Z", "+00:00"))
+                if ev_dt.tzinfo is None:
+                    ev_dt = ev_dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            delta = (ev_dt - now_utc).total_seconds() / 60.0
+            if 0 <= delta <= minutes:
+                out.append({"title": ev.get("title", ""), "country": ev.get("country", ""),
+                            "in_minutes": round(delta)})
+        return out
+
+    # --- fetch per-symbol context (failures skip only that symbol) ---
+    symbol_fetch = {}
+    try:
+        _p = get_eurusd_price()
+        symbol_fetch["EURUSD"] = (
+            calculate_indicators(get_eurusd_30m()), calculate_indicators(get_eurusd_1h()), _p,
+            assess_market_risk(_p, news_items, now_utc=now_utc,
+                               news_window_before_min=EURUSD_NEWS_BEFORE_MIN,
+                               news_window_after_min=EURUSD_NEWS_AFTER_MIN,
+                               max_spread_alert=EURUSD_MAX_SPREAD_PIPS, pip_size=EURUSD_PIP,
+                               spread_digits=1, currencies=("USD", "EUR"), block_on_warning=True),
+        )
+    except Exception as e:
+        logger.warning(f"AI EUR/USD fetch warning: {e}")
+    try:
+        _p = get_gbpusd_price()
+        symbol_fetch["GBPUSD"] = (
+            calculate_indicators(get_gbpusd_30m()), calculate_indicators(get_gbpusd_1h()), _p,
+            assess_market_risk(_p, news_items, now_utc=now_utc,
+                               news_window_before_min=GBPUSD_NEWS_BEFORE_MIN,
+                               news_window_after_min=GBPUSD_NEWS_AFTER_MIN,
+                               max_spread_alert=GBPUSD_MAX_SPREAD_PIPS, pip_size=GBPUSD_PIP,
+                               spread_digits=1, currencies=("USD", "GBP"), block_on_warning=True),
+        )
+    except Exception as e:
+        logger.warning(f"AI GBP/USD fetch warning: {e}")
+    try:
+        _p = get_btc_price()
+        _bid, _ask = _p.get("bid"), _p.get("ask")
+        _spread = (float(_ask) - float(_bid)) if (_bid is not None and _ask is not None) else None
+        _risk = {"blocked": _spread is None or _spread > BTC_MAX_SPREAD_USD,
+                 "block_reason": "BTC spread missing/too wide" if (_spread is None or _spread > BTC_MAX_SPREAD_USD) else ""}
+        symbol_fetch["BTCUSD"] = (
+            calculate_indicators(get_btc_candles("30m", 350)),
+            calculate_indicators(get_btc_candles("1h", 350)),
+            _p, _risk,
+        )
+    except Exception as e:
+        logger.warning(f"AI BTC/USD fetch warning: {e}")
+
+    lifecycle_events: list = []
+    accepted: list = []
+    with _STATE_LOCK:
+        state = load_state(AI_STATE_FILE)
+        state.setdefault("last_ai_bar", {})
+        state.setdefault("last_ai_dir", {})
+        state.setdefault("ai_attempts", {})
+        state.setdefault("last_signal_num", 0)
+        history = _load_ai_history()
+
+        # evaluate open AI signals first (frees slots, sends TP/SL alerts below)
+        eval_fetchers = {
+            "EUR/USD": lambda: get_eurusd_5m(400),
+            "GBP/USD": lambda: get_gbpusd_5m(400),
+            "BTC/USD": lambda: get_btc_candles("5m", 400),
+        }
+        for label, fetch5 in eval_fetchers.items():
+            if any(r.get("symbol") == label and r.get("auto_outcome", "OPEN") == "OPEN" for r in history):
+                try:
+                    lifecycle_events.extend(_evaluate_open_signals(history, fetch5(), active_symbol=label))
+                except Exception as e:
+                    logger.warning(f"AI {label} evaluate warning: {e}")
+        _save_ai_history(history)
+
+        open_labels = {r.get("symbol") for r in history if r.get("auto_outcome", "OPEN") == "OPEN"}
+        analyzable: dict = {}
+        for key, (df30, df1h, price, risk) in symbol_fetch.items():
+            if risk.get("blocked") or _AI_LABELS[key] in open_labels:
+                continue
+            if len(df30) < 65:
+                continue
+            bar_close_ts = df30.index[-2] + timedelta(minutes=30)
+            win_start, win_end = _AI_WINDOWS_UTC[key]
+            if key != "BTCUSD" and bar_close_ts.weekday() >= 5:
+                continue
+            if not (win_start <= bar_close_ts.hour < win_end):
+                continue
+            if not should_analyze(state["last_ai_bar"].get(key), bar_close_ts, now_utc):
+                # stale bars are permanently skipped so delayed wakes don't loop
+                state["last_ai_bar"][key] = str(bar_close_ts)
+                continue
+            analyzable[key] = {"df30": df30, "df1h": df1h, "price": price, "bar_close_ts": bar_close_ts}
+        save_state(state, AI_STATE_FILE)
+        if not analyzable:
+            logger.info("AI scan: no fresh new 30M bar to analyze.")
+            for ev in lifecycle_events:
+                try:
+                    bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+                except Exception as e:
+                    logger.warning(f"AI lifecycle alert warning: {e}")
+            return
+
+        batch_key = str(max(c["bar_close_ts"] for c in analyzable.values()))
+        attempts = int(state["ai_attempts"].get(batch_key, 0))
+        if attempts >= 2:
+            for key, ctx in analyzable.items():
+                state["last_ai_bar"][key] = str(ctx["bar_close_ts"])
+            save_state(state, AI_STATE_FILE)
+            logger.info(f"AI scan: batch {batch_key} exhausted retries; bars marked done.")
+            return
+
+        snapshots = {
+            key: build_snapshot(key, ctx["df30"], ctx["df1h"], ctx["price"], _upcoming(), now_utc=now_utc)
+            for key, ctx in analyzable.items()
+        }
+
+    # --- Gemini call OUTSIDE the lock (slow network) ---
+    try:
+        payload = call_gemini_batch(snapshots, GEMINI_API_KEY, model=AI_MODEL, thinking_level=AI_THINKING_LEVEL)
+    except Exception as exc:
+        logger.warning(f"AI Gemini call failed: {exc}")
+        with _STATE_LOCK:
+            st = load_state(AI_STATE_FILE)
+            st.setdefault("ai_attempts", {})
+            st["ai_attempts"][batch_key] = int(st["ai_attempts"].get(batch_key, 0)) + 1
+            save_state(st, AI_STATE_FILE)
+        for ev in lifecycle_events:
+            try:
+                bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+            except Exception as e:
+                logger.warning(f"AI lifecycle alert warning: {e}")
+        return
+
+    vctx = {
+        key: {
+            "live_price": float(ctx["price"]["price"]),
+            "atr30": float(ctx["df30"].iloc[-2]["atr"]) if "atr" in ctx["df30"].columns else 0.0,
+            "min_confidence": AI_MIN_CONFIDENCE,
+        }
+        for key, ctx in analyzable.items()
+    }
+    accepted = validate_decisions(payload, vctx)
+
+    with _STATE_LOCK:
+        state = load_state(AI_STATE_FILE)
+        state.setdefault("last_ai_bar", {})
+        state.setdefault("last_ai_dir", {})
+        state.setdefault("ai_attempts", {})
+        state.setdefault("last_signal_num", 0)
+        state["ai_attempts"].pop(batch_key, None)
+        for key, ctx in analyzable.items():
+            state["last_ai_bar"][key] = str(ctx["bar_close_ts"])
+        history = _load_ai_history()
+        open_labels = {r.get("symbol") for r in history if r.get("auto_outcome", "OPEN") == "OPEN"}
+        for dec in accepted:
+            key, label = dec["symbol_key"], dec["symbol"]
+            if label in open_labels:
+                continue
+            last_iso = state["last_ai_dir"].get(f"{key}:{dec['direction']}")
+            if last_iso:
+                try:
+                    last_dt = datetime.fromisoformat(last_iso)
+                    if last_dt.tzinfo is None:
+                        last_dt = last_dt.replace(tzinfo=timezone.utc)
+                    if (now_utc - last_dt).total_seconds() / 60.0 < 60:
+                        continue
+                except Exception:
+                    pass
+            ctx = analyzable[key]
+            price = ctx["price"]
+            if float(price["price"]) <= 0:
+                continue
+            next_num = int(state.get("last_signal_num", 0)) + 1
+            ts_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            rec = {
+                "id": hashlib.sha1(f"{label}|{ctx['bar_close_ts']}|{dec['direction']}|{dec['entry']}".encode()).hexdigest()[:12],
+                "symbol": label,
+                "decimals": dec["decimals"],
+                "signal_num": next_num,
+                "timestamp_utc": ts_iso,
+                "timestamp_tehran": now_utc.astimezone(TIMEZONE).strftime("%Y-%m-%d %H:%M"),
+                "strategy_name": AI_STRATEGY_NAME,
+                "timeframe": "30M AI",
+                "direction": dec["direction"],
+                "entry": dec["entry"],
+                "stop_loss": dec["stop_loss"],
+                "take_profit": dec["take_profit"],
+                "rr_ratio": dec["rr_ratio"],
+                "win_probability": float(dec["confidence"]),
+                "confidence": dec["confidence"],
+                "reasons": [dec["reason"]] if dec.get("reason") else [],
+                "auto_outcome": "OPEN",
+                "spread_pips": round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])) / dec["unit"], 2),
+                "commission_pips": 0.6 if dec["decimals"] >= 4 else 10.0,
+                "ai_only": True,
+            }
+            msg = format_ai_signal({**rec, "unit": dec["unit"], "confidence": dec["confidence"]}, price)
+            if bot.send_message(msg, reply_markup=bot.get_main_keyboard(), chat_id=target_chat_id if is_manual else None):
+                state["last_signal_num"] = next_num
+                state["last_ai_dir"][f"{key}:{dec['direction']}"] = now_utc.isoformat()
+                history.insert(0, rec)
+                open_labels.add(label)
+                logger.info(f"AI signal sent: #{next_num} {label} {dec['direction']} conf={dec['confidence']}")
+        save_state(state, AI_STATE_FILE)
+        _save_ai_history(history)
+
+    for ev in lifecycle_events:
+        try:
+            bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+        except Exception as e:
+            logger.warning(f"AI lifecycle alert warning: {e}")
+    logger.info(f"AI scan done: batch={batch_key} analyzed={list(analyzable.keys())} accepted={len(accepted)}")

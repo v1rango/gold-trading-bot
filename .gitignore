@@ -7,5 +7,7 @@ bot.log
 state.json
 state_eurusd.json
 state_gbpusd.json
+state_ai.json
+ai_history.json
 dashboard_history.json
 .DS_Store

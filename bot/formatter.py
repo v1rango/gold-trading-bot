@@ -355,3 +355,38 @@ def format_startup(symbol: str = "EUR/USD") -> str:
 
 def format_no_signal(reason: str = "") -> str | None:
     return None
+
+
+def format_ai_signal(rec: dict, market_price: dict) -> str:
+    """Telegram message for the Gemini Price-Action TEST engine (clearly labeled)."""
+    sym = rec.get("symbol", "")
+    dec = int(rec.get("decimals", 5))
+    is_fx = dec >= 4
+    is_buy = rec.get("direction") == "BUY"
+    entry = float(rec["entry"])
+    sl = float(rec["stop_loss"])
+    tp = float(rec["take_profit"])
+    unit = float(rec.get("unit") or (0.0001 if is_fx else 1.0))
+    sl_units = abs(entry - sl) / unit if unit else 0.0
+    # $ risk at the team's fixed lots: FX 1 lot = $10/pip; BTC 1 lot = $1 per $1 move
+    usd_per_unit_lot = 10.0 if is_fx else 1.0
+    risk_rows = " | ".join(
+        f"{lot:.2f}: {_format_signed_usd(-abs(sl_units * lot * usd_per_unit_lot))[1:]}"
+        for lot in (0.01, 0.03, 0.05)
+    )
+    dir_text = "BUY | خرید" if is_buy else "SELL | فروش"
+    reason = _clean_md_text(rec.get("reason", ""))
+    return (
+        "🧪 تحلیل تستی گوگل (AI Price Action)\n"
+        f"{_DIVIDER}\n"
+        f"💱 نماد: {sym} | سیگنال #{rec.get('signal_num')}\n"
+        f"{'📈' if is_buy else '📉'} جهت: {dir_text}\n"
+        f"💰 قیمت لحظه‌ای: {_format_price(float(market_price['price']), dec, is_fx)}\n"
+        f"🎯 ورود: {_format_price(entry, dec, is_fx)}\n"
+        f"🛑 استاپ: {_format_price(sl, dec, is_fx)} ({sl_units:.1f} {'pips' if is_fx else '$'})\n"
+        f"🏆 تارگت: {_format_price(tp, dec, is_fx)}\n"
+        f"⚖️ ریسک به ریوارد: 1 : {float(rec.get('rr_ratio', 0)):.1f} | اطمینان AI: {int(rec.get('confidence', 0))}٪\n"
+        f"💵 ریسک تقریبی در لات‌های شما: {risk_rows}\n"
+        + (f"📝 دلیل AI: {reason}\n" if reason else "")
+        + f"🕒 {_now()}"
+    )

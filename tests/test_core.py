@@ -2464,3 +2464,89 @@ def test_gbp15_day_pullback_engine_and_day_filter():
 
 
 
+
+
+def test_ai_snapshot_excludes_forming_bar_and_client_parses(monkeypatch):
+    from strategies import ai_price_action as ai
+
+    df30 = _make_eurusd_indicator_df(120, "30min", bullish=True, start_utc="2026-11-20 00:00:00")
+    df1h = _make_eurusd_indicator_df(120, "1h", bullish=True, start_utc="2026-11-15 00:00:00")
+    snap = ai.build_snapshot(
+        "EURUSD", df30, df1h,
+        {"price": 1.0925, "bid": 1.09248, "ask": 1.09252},
+        [{"title": "CPI", "country": "USD", "in_minutes": 40}],
+        now_utc=datetime(2026, 11, 26, 7, 35, tzinfo=timezone.utc),
+    )
+    # 60 closed bars (forming excluded), timestamps are the closed-bar opens
+    assert len(snap["candles_30m"]) == 60
+    assert snap["candles_30m"][-1][0] == pd.Timestamp(df30.index[-2]).strftime("%m-%d %H:%M")
+    assert snap["upcoming_high_impact_news_60m"][0]["title"] == "CPI"
+
+    captured = {}
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps({"symbols": {
+                "EURUSD": {"action": "BUY", "confidence": 75, "entry": 1.0925,
+                           "stop_loss": 1.0915, "take_profit": 1.0945, "reason": "شکست و ری‌تست"},
+            }})}]}}]}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["body"] = json
+        return _Resp()
+
+    monkeypatch.setattr(ai.requests, "post", fake_post)
+    out = ai.call_gemini_batch({"EURUSD": snap}, api_key="test-key", model="gemini-4-hydrogen", thinking_level="low")
+    assert out["symbols"]["EURUSD"]["action"] == "BUY"
+    assert captured["url"].endswith("models/gemini-4-hydrogen:generateContent")
+    assert captured["headers"]["x-goog-api-key"] == "test-key"
+    assert captured["body"]["generationConfig"]["responseMimeType"] == "application/json"
+    assert captured["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "low"
+
+
+def test_ai_validate_decisions_guardrails():
+    from strategies.ai_price_action import validate_decisions
+
+    ctx = {"EURUSD": {"live_price": 1.0925, "atr30": 0.0006, "min_confidence": 60}}
+    good = {"symbols": {"EURUSD": {"action": "BUY", "confidence": 75, "entry": 1.0925,
+                                    "stop_loss": 1.0915, "take_profit": 1.0945, "reason": "x"}}}
+    acc = validate_decisions(good, ctx)
+    assert len(acc) == 1 and acc[0]["rr_ratio"] == pytest.approx(2.0)
+
+    # NONE / low confidence / wrong-side SL / tiny RR / far entry all rejected
+    for mut in (
+        {"action": "NONE"},
+        {"confidence": 40},
+        {"stop_loss": 1.0935},
+        {"take_profit": 1.0930},
+        {"entry": 1.0955},
+        {"stop_loss": 1.09245},  # SL 0.5 pip < min 8
+    ):
+        bad = {"symbols": {"EURUSD": {**good["symbols"]["EURUSD"], **mut}}}
+        assert validate_decisions(bad, ctx) == [], mut
+
+
+def test_ai_should_analyze_freshness_and_dedup():
+    from strategies.ai_price_action import should_analyze
+
+    close_ts = pd.Timestamp("2026-11-26 07:30:00")
+    now = datetime(2026, 11, 26, 7, 38, tzinfo=timezone.utc)
+    assert should_analyze(None, close_ts, now) is True
+    assert should_analyze(str(close_ts), close_ts, now) is False
+    assert should_analyze(None, close_ts, now + timedelta(minutes=30)) is False  # stale >20m
+
+
+def test_format_ai_signal_label_and_lots():
+    from bot.formatter import format_ai_signal
+
+    rec = {"symbol": "EUR/USD", "decimals": 5, "direction": "BUY", "entry": 1.09250,
+           "stop_loss": 1.09150, "take_profit": 1.09450, "rr_ratio": 2.0,
+           "confidence": 75, "reason": "شکست و ری‌تست", "signal_num": 3, "unit": 0.0001}
+    msg = format_ai_signal(rec, {"price": 1.09250})
+    assert msg.startswith("🧪 تحلیل تستی گوگل (AI Price Action)")
+    assert "0.01:" in msg and "0.03:" in msg and "0.05:" in msg
+    assert "10.0 pips" in msg

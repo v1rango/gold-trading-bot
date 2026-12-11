@@ -98,6 +98,18 @@ GBPUSD_NEWS_BEFORE_MIN     = 15
 GBPUSD_NEWS_AFTER_MIN      = 15
 GBPUSD_STATE_FILE          = "state_gbpusd.json"
 
+# ===== AI Price-Action test engine (Gemini, 2-week forward test) =====
+# Enabled automatically when GEMINI_API_KEY is present; set ENABLE_AI_SIGNALS=false to disable.
+ENABLE_AI_SIGNALS = os.getenv("ENABLE_AI_SIGNALS", "true").strip().lower() in ("1", "true", "yes", "on")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+AI_MODEL = os.getenv("AI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+AI_THINKING_LEVEL = os.getenv("AI_THINKING_LEVEL", "low").strip().lower() or "low"
+AI_MIN_CONFIDENCE = 60            # drop AI decisions below this confidence (0-100)
+AI_STATE_FILE = "state_ai.json"
+AI_HISTORY_FILE = "ai_history.json"
+BTC_DECIMALS = 2
+BTC_MAX_SPREAD_USD = 15.0         # Trendo btcusd guard (mirrors indices_bot config)
+
 # ===== Timezone =====
 TIMEZONE = pytz.timezone("Asia/Tehran")
 
