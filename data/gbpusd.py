@@ -28,6 +28,11 @@ def get_gbpusd_1h(limit: int = 350) -> pd.DataFrame:
     return fetch_fx_tv_candles(GBPUSD_TV_SYMBOLS, "1h", bars=limit, label="GBP/USD")
 
 
+def get_gbpusd_15m(limit: int = 350) -> pd.DataFrame:
+    """15-minute GBP/USD candles (Stage-2 day-pullback engine)."""
+    return fetch_fx_tv_candles(GBPUSD_TV_SYMBOLS, "15m", bars=limit, label="GBP/USD")
+
+
 def get_gbpusd_5m(limit: int = 1500) -> pd.DataFrame:
     """5-minute GBP/USD candles for lifecycle evaluation."""
     return fetch_fx_tv_candles(GBPUSD_TV_SYMBOLS, "5m", bars=limit, label="GBP/USD")

@@ -1032,6 +1032,7 @@ def test_eurusd_risk_guard_blocks_high_spread_and_eur_news():
 
 def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
     from strategies.eurusd_engine import (
+        _check_session_breakout,
         can_send_eurusd_signal,
         record_eurusd_signal,
         scan_eurusd_engines,
@@ -1070,11 +1071,17 @@ def test_eurusd_engines_breakout_pullback_and_runner(monkeypatch, tmp_path):
 
     cands, htf_text, _ = scan_eurusd_engines(df1h, df30, df15, df5, live_price=1.09240, now_utc=now_eval)
     names = [c.strategy_name for c in cands]
-    assert "شکست رنج آسیا (30M)" in names
+    # Stage-2: Asian breakout retired from live scan (failed IS gate in baseline);
+    # it remains available via _check_session_breakout for research reproducibility.
+    assert "شکست رنج آسیا (30M)" not in names
     assert "پولبک روند + VWAP (5M)" not in names
     assert "صعودی" in htf_text
 
-    sig30 = next(c for c in cands if c.strategy_name == "شکست رنج آسیا (30M)")
+    sig30 = _check_session_breakout(
+        df30, df1h, 1.09240, 30, "30M", "شکست رنج آسیا (30M)", 8.0, False, 55.0,
+        now_utc=now_eval, bid_price=1.09239, ask_price=1.09243,
+    )
+    assert sig30 is not None
     assert sig30.symbol == "EUR/USD"
     assert sig30.decimals == 5
     assert round((sig30.entry - sig30.stop_loss) / 0.0001, 1) >= 8.0
@@ -1792,9 +1799,13 @@ def test_trendo_ecn_bid_ask_breakout_window_and_freshness():
         ask_price=1.09243,
     )
     names = [c.strategy_name for c in cands]
-    assert "شکست رنج آسیا (30M)" in names
+    assert "شکست رنج آسیا (30M)" not in names  # retired from live scan in Stage-2
     assert "پولبک روند + VWAP (5M)" not in names
-    sig30 = next(c for c in cands if c.strategy_name == "شکست رنج آسیا (30M)")
+    sig30 = _check_session_breakout(
+        df30, df1h, 1.09240, 30, "30M", "شکست رنج آسیا (30M)", 8.0, False, 55.0,
+        now_utc=now_eval, bid_price=1.09239, ask_price=1.09243,
+    )
+    assert sig30 is not None
     assert sig30.entry == 1.09243  # BUY filled on Ask
 
     # Late afternoon Asian breakout (14:00 UTC) must be ignored by 07-11 UTC cutoff
@@ -1999,7 +2010,8 @@ def test_gbpusd_formatter_header_and_lifecycle():
     assert msg.startswith("سیگنال جدید(استراتژی زن خیانتکار)")
     assert "GBP/USD" in msg
 
-    tp_ev = {"type": "TP_HIT", "signal": {"symbol": "GBP/USD", "signal_num": 1, "direction": "BUY"}}
+    tp_ev = {"type": "TP_HIT", "signal": {"symbol": "GBP/USD", "signal_num": 1, "direction": "BUY",
+                                          "strategy_name": config.GBPUSD_STRATEGY_NAME}}
     ev_msg = format_lifecycle_event(tp_ev)
     assert "GBP/USD (استراتژی زن خیانتکار)" in ev_msg
     assert "تارگت خوردیم" in ev_msg
@@ -2040,6 +2052,22 @@ def test_gbpusd_isolation_history_reports_and_scan_runner(monkeypatch, tmp_path)
     monkeypatch.setattr(scan_runner, "GBPUSD_STATE_FILE", str(gbp_state_path))
     monkeypatch.setattr(scan_runner, "get_gbpusd_1h", lambda: df1h)
     monkeypatch.setattr(scan_runner, "get_gbpusd_5m", lambda limit=1500: pd.DataFrame())
+
+    # Stage-2 GBP engine (15M day pullback): craft a BUY setup on df15 whose
+    # closed bar (iloc[-2] = 2026-12-03 10:45 UTC) dips to the BB zone with an
+    # Stochastic cross while price sits in the upper part of the day range.
+    df15 = _make_eurusd_indicator_df(300, "15min", bullish=True, start_utc="2026-11-30 08:15:00")
+    _off = close_px - 1.09250
+    for _col in ("open", "close", "high", "low", "ema_20", "ema_50", "ema_200", "vwap",
+                 "bb_upper", "bb_middle", "bb_lower"):
+        df15[_col] = df15[_col] + _off
+    df15.iloc[-3, df15.columns.get_loc("osc_k")] = 38.0
+    df15.iloc[-3, df15.columns.get_loc("osc_d")] = 42.0
+    df15.iloc[-2, df15.columns.get_loc("osc_k")] = 46.0
+    _bb_mid = float(df15.iloc[-2]["bb_middle"])
+    df15.iloc[-2, df15.columns.get_loc("low")] = _bb_mid - 0.0010
+    monkeypatch.setattr(scan_runner, "get_gbpusd_15m", lambda: df15)
+    monkeypatch.setattr(scan_runner, "calculate_indicators", lambda d: d)
     monkeypatch.setattr(
         scan_runner,
         "get_gbpusd_price",
@@ -2057,7 +2085,7 @@ def test_gbpusd_isolation_history_reports_and_scan_runner(monkeypatch, tmp_path)
 
     scan_runner.run_gbpusd_scan(bot, is_manual=False, now=now_utc)
     assert len(sent_msgs) == 1
-    assert sent_msgs[0].startswith("سیگنال جدید(استراتژی زن خیانتکار)")
+    assert sent_msgs[0].startswith("🚨 سیگنال معاملاتی جدید")  # Stage-2 engine, not زن خیانتکار
 
     saved_hist = json.loads(hist_path.read_text(encoding="utf-8"))
     # Primary EUR/USD signals and market remain completely untouched
@@ -2356,6 +2384,77 @@ def test_report_lots_and_news_windows_match_team_setup():
     assert config.EURUSD_NEWS_AFTER_MIN == 15
     assert config.GBPUSD_NEWS_BEFORE_MIN == 15
     assert config.GBPUSD_NEWS_AFTER_MIN == 15
+
+
+def test_eurusd_pullback_xcf_requires_gbp_confirmation():
+    from strategies.eurusd_engine import _check_eurusd_pullback_xcf, scan_eurusd_engines
+
+    df1h = _make_eurusd_indicator_df(220, "1h", bullish=True, start_utc="2026-11-15 00:00:00")
+    df30 = _make_eurusd_indicator_df(260, "30min", bullish=True, start_utc="2026-11-20 00:00:00")
+    df30.iloc[-3, df30.columns.get_loc("osc_k")] = 38.0
+    df30.iloc[-3, df30.columns.get_loc("osc_d")] = 42.0
+    df30.iloc[-3, df30.columns.get_loc("rsi_7")] = 35.0
+    df30.iloc[-2, df30.columns.get_loc("osc_k")] = 46.0
+    df30.iloc[-2, df30.columns.get_loc("low")] = float(df30.iloc[-2]["ema_20"]) + 0.00010
+    now_eval = (df30.index[-2] + pd.Timedelta(minutes=35)).to_pydatetime().replace(tzinfo=timezone.utc)
+    close_px = float(df30.iloc[-2]["close"])
+
+    gbp_bull = _make_gbpusd_squeeze_1h_df("BUY")
+    gbp_bear = _make_gbpusd_squeeze_1h_df("SELL")
+
+    sig = _check_eurusd_pullback_xcf(
+        df30, df1h, gbp_bull, live_price=close_px, now_utc=now_eval,
+        bid_price=close_px - 0.00002, ask_price=close_px + 0.00002,
+    )
+    assert sig is not None and sig.direction == "BUY"
+    assert sig.strategy_name == "پولبک روند (30M) + تأیید پوند"
+    assert sig.rr_ratio == 1.5
+
+    assert _check_eurusd_pullback_xcf(
+        df30, df1h, gbp_bear, live_price=close_px, now_utc=now_eval,
+        bid_price=close_px - 0.00002, ask_price=close_px + 0.00002,
+    ) is None
+    assert _check_eurusd_pullback_xcf(df30, df1h, None, live_price=close_px, now_utc=now_eval) is None
+
+    cands, _, _ = scan_eurusd_engines(
+        df1h, df30, df30, df30, live_price=close_px, now_utc=now_eval,
+        bid_price=close_px - 0.00002, ask_price=close_px + 0.00002, gbp_df1h=gbp_bull,
+    )
+    assert [c.strategy_name for c in cands] == ["پولبک روند (30M) + تأیید پوند"]
+
+
+def test_gbp15_day_pullback_engine_and_day_filter():
+    from strategies.gbpusd_engine import _check_gbp15_day_pullback
+
+    df1h = _make_gbpusd_squeeze_1h_df("BUY")
+    close_px = float(df1h.iloc[-2]["close"])
+    df15 = _make_eurusd_indicator_df(300, "15min", bullish=True, start_utc="2026-11-30 08:15:00")
+    _off = close_px - 1.09250
+    for _col in ("open", "close", "high", "low", "ema_20", "ema_50", "ema_200", "vwap",
+                 "bb_upper", "bb_middle", "bb_lower"):
+        df15[_col] = df15[_col] + _off
+    df15.iloc[-3, df15.columns.get_loc("osc_k")] = 38.0
+    df15.iloc[-3, df15.columns.get_loc("osc_d")] = 42.0
+    df15.iloc[-2, df15.columns.get_loc("osc_k")] = 46.0
+    df15.iloc[-2, df15.columns.get_loc("low")] = float(df15.iloc[-2]["bb_middle"]) - 0.0010
+    now_eval = (df15.index[-2] + pd.Timedelta(minutes=20)).to_pydatetime().replace(tzinfo=timezone.utc)
+
+    sig = _check_gbp15_day_pullback(
+        df15, df1h, live_price=close_px, now_utc=now_eval,
+        bid_price=close_px - 0.00002, ask_price=close_px + 0.00002,
+    )
+    assert sig is not None and sig.direction == "BUY"
+    assert sig.strategy_name == "پولبک روزانه پوند (15M)"
+    assert sig.rr_ratio == 1.5
+    assert 8.0 - 1e-6 <= (sig.entry - sig.stop_loss) / config.GBPUSD_PIP <= 30.0 + 1e-6
+
+    # Day-range filter: an earlier same-day spike high pushes BUY position <60% -> no signal
+    df15_spiked = df15.copy()
+    df15_spiked.iloc[-10, df15_spiked.columns.get_loc("high")] += 0.0100
+    assert _check_gbp15_day_pullback(
+        df15_spiked, df1h, live_price=close_px, now_utc=now_eval,
+        bid_price=close_px - 0.00002, ask_price=close_px + 0.00002,
+    ) is None
 
 
 

@@ -1,6 +1,6 @@
 # Baseline Backtest — Current Engines (Trendo-Simulated Costs)
 
-- Generated: 2026-12-11T13:58:15.406712+00:00
+- Generated: 2026-12-11T14:07:13.359120+00:00
 - EUR data: 2023-08-01 16:30:00 .. 2026-12-08 18:45:00 (250000 M5 bars, LiteFinance MT5 export)
 - GBP data: 2023-07-31 07:55:00 .. 2026-12-08 18:40:00 (250000 M5 bars, LiteFinance MT5 export)
 - Costs: commission 0.6 pips ($6/lot RT); spread scenarios 0.2/0.5/1.0 pips; entry at next-5m open +/- spread; SL-first intrabar; flat 23:55 Tehran; one position/symbol.

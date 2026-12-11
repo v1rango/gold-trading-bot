@@ -38,6 +38,7 @@ from data.eurusd import (
 )
 from data.gbpusd import (
     get_gbpusd_1h,
+    get_gbpusd_15m,
     get_gbpusd_5m,
     get_gbpusd_price,
 )
@@ -56,7 +57,7 @@ from strategies.gbpusd_engine import (
     can_send_gbpusd_signal,
     get_gbpusd_trend_label,
     record_gbpusd_signal,
-    scan_gbpusd_squeeze_engine,
+    scan_gbpusd_engines,
 )
 from strategies.indicators import calculate_indicators
 from strategies.multi_engine import (
@@ -244,6 +245,12 @@ def run_eurusd_scan(
         reason = f"ورود مسدود شد: {risk_info['block_reason']}"
         logger.info(f"EUR/USD scan blocked by risk guard: {risk_info['block_reason']}")
     else:
+        # Stage-2 EUR engine cross-confirms direction with loose GBP/USD H1 trend.
+        try:
+            gbp_df1h = calculate_indicators(get_gbpusd_1h())
+        except Exception as gbp_exc:
+            logger.warning(f"EUR/USD XCF: GBP 1H fetch failed, pullback engine will stay silent: {gbp_exc}")
+            gbp_df1h = None
         candidates, htf_text, reason = scan_eurusd_engines(
             df1h,
             df30m,
@@ -253,6 +260,7 @@ def run_eurusd_scan(
             now_utc=now_utc,
             bid_price=price.get("bid"),
             ask_price=price.get("ask"),
+            gbp_df1h=gbp_df1h,
         )
 
     with _STATE_LOCK:
@@ -318,8 +326,7 @@ def run_eurusd_scan(
                 emitted_signals.append(sig)
                 blocked_dirs.add(sig.direction)
                 sent_any = True
-                if is_manual:
-                    break
+                break  # one FX signal per symbol per scan (no opposite-direction pairs)
 
         save_state(state, EURUSD_STATE_FILE)
 
@@ -358,7 +365,7 @@ def run_eurusd_scan(
             htf_bias=htf_text,
             symbol="EUR/USD",
             decimals=EURUSD_DECIMALS,
-            engine_note="در حال رصد موتور EUR/USD (شکست رنج آسیا 30M | 07-11 UTC) | تنظیم ترندو ECN",
+            engine_note="در حال رصد موتور EUR/USD (پولبک روند 30M + تأیید پوند | 07-16 UTC) | تنظیم ترندو ECN",
         )
         bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
         logger.info("Manual EUR/USD scan status sent to Telegram.")
@@ -380,6 +387,10 @@ def run_gbpusd_scan(
         df1h = calculate_indicators(raw_1h)
     except Exception:
         df1h = raw_1h
+    try:
+        df15m = calculate_indicators(get_gbpusd_15m())
+    except Exception:
+        df15m = get_gbpusd_15m()
     df5m = get_gbpusd_5m()
     price = get_gbpusd_price()
 
@@ -418,7 +429,8 @@ def run_gbpusd_scan(
         reason = f"ورود مسدود شد: {risk_info['block_reason']}"
         logger.info(f"GBP/USD scan blocked by risk guard: {risk_info['block_reason']}")
     else:
-        candidates, htf_text, reason = scan_gbpusd_squeeze_engine(
+        candidates, htf_text, reason = scan_gbpusd_engines(
+            df15m,
             df1h,
             live_price=price["price"],
             now_utc=now_utc,
@@ -495,8 +507,7 @@ def run_gbpusd_scan(
                 emitted_signals.append(sig)
                 blocked_dirs.add(sig.direction)
                 sent_any = True
-                if is_manual:
-                    break
+                break  # one FX signal per symbol per scan (no opposite-direction pairs)
 
         save_state(state, GBPUSD_STATE_FILE)
 
@@ -507,7 +518,7 @@ def run_gbpusd_scan(
                 df4h=None,
                 df1h=df1h,
                 df30m=None,
-                df15m=None,
+                df15m=df15m,
                 df5m=df5m,
                 htf_bias=htf_bias,
                 htf_text=htf_text,
@@ -536,7 +547,7 @@ def run_gbpusd_scan(
             htf_bias=htf_text,
             symbol="GBP/USD",
             decimals=GBPUSD_DECIMALS,
-            engine_note=f"بخش مجزا: {GBPUSD_STRATEGY_NAME} (1H Squeeze Breakout 07-17 UTC | SL<=25p | RR 1.6)",
+            engine_note="بخش مجزا: پولبک روزانه پوند (15M Day Pullback 07-17 UTC | RR 1.5)",
         )
         bot.send_message(status_msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
         logger.info("Manual GBP/USD scan status sent to Telegram.")

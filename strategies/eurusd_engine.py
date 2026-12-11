@@ -513,6 +513,54 @@ def _check_vwap_ema_pullback(
     return None
 
 
+def _gbp_loose_trend(df_gbp1h: Optional[pd.DataFrame]) -> Optional[str]:
+    """Loose GBP/USD H1 trend (close & EMA20 vs EMA50) for EUR/USD cross-confirmation."""
+    if df_gbp1h is None or len(df_gbp1h) < 60 or "close" not in df_gbp1h.columns:
+        return None
+    c = df_gbp1h["close"]
+    ema20 = c.ewm(span=20, adjust=False).mean().iloc[-2]
+    ema50 = c.ewm(span=50, adjust=False).mean().iloc[-2]
+    close = c.iloc[-2]
+    if any(pd.isna(v) for v in (ema20, ema50, close)):
+        return None
+    if close > ema50 and ema20 > ema50:
+        return "BUY"
+    if close < ema50 and ema20 < ema50:
+        return "SELL"
+    return None
+
+
+def _check_eurusd_pullback_xcf(
+    df30m: pd.DataFrame,
+    df1h: pd.DataFrame,
+    df_gbp1h: Optional[pd.DataFrame],
+    live_price: float,
+    now_utc: Optional[datetime] = None,
+    bid_price: Optional[float] = None,
+    ask_price: Optional[float] = None,
+) -> Optional[TradingSignal]:
+    """
+    Stage-2 winner (EUR30_PB_XCF): strict H1 trend + 30M EMA20/VWAP pullback
+    (_check_vwap_ema_pullback) cross-confirmed by loose GBP/USD H1 trend.
+    Backtest (research/stage2_round2): FULL PF 1.14 / IS 1.05 / OOS 1.28 @0.5p
+    spread, 3.2 trades/month. The Asian breakout it replaces failed the IS gate.
+    """
+    gbp_dir = _gbp_loose_trend(df_gbp1h)
+    if gbp_dir is None:
+        return None
+    required_30 = ("ema_20", "ema_200", "vwap", "rsi", "rsi_7", "osc_k", "osc_d", "stoch_k", "stoch_d", "atr", "adx")
+    required_1h = ("ema_20", "ema_50", "ema_200")
+    if not set(required_30).issubset(df30m.columns) or not set(required_1h).issubset(df1h.columns):
+        return None
+    sig = _check_vwap_ema_pullback(
+        df30m, df1h, live_price, 30, "30M", "پولبک روند (30M) + تأیید پوند",
+        8.0, 1.5, True, True, 48.0, now_utc=now_utc, bid_price=bid_price, ask_price=ask_price,
+    )
+    if sig is None or sig.direction != gbp_dir:
+        return None
+    return sig
+
+
 def scan_eurusd_engines(
     df1h: pd.DataFrame,
     df30m: pd.DataFrame,
@@ -522,44 +570,37 @@ def scan_eurusd_engines(
     now_utc: Optional[datetime] = None,
     bid_price: Optional[float] = None,
     ask_price: Optional[float] = None,
+    gbp_df1h: Optional[pd.DataFrame] = None,
 ) -> Tuple[List[TradingSignal], str, str]:
     """
-    Evaluate Trendo-calibrated EUR/USD engine:
-      1. Asian Trend Breakout (30M, 07:00-11:00 UTC)
+    Evaluate the Stage-2 EUR/USD engine:
+      1. 30M trend pullback + VWAP, cross-confirmed by GBP/USD H1 trend (07-16 UTC)
+    The former Asian breakout (_check_session_breakout, kept for baseline
+    reproducibility) failed the IS/OOS acceptance gate and is no longer emitted.
     (5M VWAP Pullback removed after negative 6-month Trendo ECN backtest.)
     Returns (candidates, htf_text, status_reason).
     """
     _, htf_text = get_eurusd_htf_bias(df1h)
     candidates: List[TradingSignal] = []
 
-    sig_30_bo = _check_session_breakout(
-        df30m,
-        df1h,
-        live_price=live_price,
-        tf_minutes=30,
-        tf_label="30M",
-        strat_name="شکست رنج آسیا (30M)",
-        min_sl_pips=8.0,
-        include_ny=False,
-        win_prob=55.0,
-        now_utc=now_utc,
-        bid_price=bid_price,
-        ask_price=ask_price,
+    sig_pb = _check_eurusd_pullback_xcf(
+        df30m, df1h, gbp_df1h, live_price,
+        now_utc=now_utc, bid_price=bid_price, ask_price=ask_price,
     )
-    if sig_30_bo:
-        candidates.append(sig_30_bo)
+    if sig_pb:
+        candidates.append(sig_pb)
 
     if candidates:
         reason = f"{len(candidates)} ستاپ EUR/USD آماده"
     else:
         ts_check = now_utc or datetime.now(timezone.utc)
-        if not (EURUSD_UTC_START_HOUR <= ts_check.hour < EURUSD_BREAKOUT_END_HOUR):
-            reason = f"خارج از پنجره شکست آسیا ({EURUSD_UTC_START_HOUR:02d}:00-{EURUSD_BREAKOUT_END_HOUR:02d} UTC)"
+        if not (EURUSD_UTC_START_HOUR <= ts_check.hour < EURUSD_UTC_END_HOUR):
+            reason = f"خارج از پنجره پولبک یورو ({EURUSD_UTC_START_HOUR:02d}:00-{EURUSD_UTC_END_HOUR:02d} UTC)"
         else:
             r1 = df1h.iloc[-2] if len(df1h) >= 2 else None
             r30 = df30m.iloc[-2] if len(df30m) >= 2 else None
-            adx_1h = f"{r1['adx']:.1f}" if r1 is not None and not pd.isna(r1["adx"]) else "--"
-            adx_30m = f"{r30['adx']:.1f}" if r30 is not None and not pd.isna(r30["adx"]) else "--"
-            reason = f"منتظر شکست رنج آسیا (30M) هم‌راستا با H1 (ADX 1H={adx_1h} | 30M={adx_30m})"
+            adx_1h = f"{r1['adx']:.1f}" if r1 is not None and "adx" in r1 and not pd.isna(r1["adx"]) else "--"
+            adx_30m = f"{r30['adx']:.1f}" if r30 is not None and "adx" in r30 and not pd.isna(r30["adx"]) else "--"
+            reason = f"منتظر پولبک روند (30M) با تأیید روند پوند (ADX 1H={adx_1h} | 30M={adx_30m})"
 
     return candidates, htf_text, reason

@@ -48,9 +48,9 @@ if str(REPO_ROOT) not in sys.path:
 from config import TIMEZONE  # noqa: E402
 from strategies.backtester import _closed_slice_with_forming_tail, resample_ohlcv  # noqa: E402
 from strategies.eurusd_engine import (  # noqa: E402
+    _check_session_breakout,
     can_send_eurusd_signal,
     record_eurusd_signal,
-    scan_eurusd_engines,
 )
 from strategies.gbpusd_engine import (  # noqa: E402
     can_send_gbpusd_signal,
@@ -139,7 +139,12 @@ def _run_symbol_eur(df5m_raw: pd.DataFrame) -> list[dict]:
             continue
         live_price = float(ind30.iloc[pos]["close"])
         now_utc = t_eval.to_pydatetime().replace(tzinfo=timezone.utc)
-        candidates, _, _ = scan_eurusd_engines(s1, s30, s30, s30, live_price=live_price, now_utc=now_utc)
+        # Baseline = former Asian breakout only (direct call preserves reproducibility
+        # after Stage-2 replaced scan_eurusd_engines' live candidate set).
+        _sig = _check_session_breakout(
+            s30, s1, live_price, 30, "30M", "شکست رنج آسیا (30M)", 8.0, False, 55.0, now_utc=now_utc
+        )
+        candidates = [_sig] if _sig else []
         if not candidates:
             continue
         sig = candidates[0]

@@ -81,7 +81,7 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
             warnings.append(_clean_md_text(risk_info["news_warning"]))
     warn_block = ("\n" + "\n".join(warnings)) if warnings else ""
 
-    is_kheyanatkar = (sym == "GBP/USD") or ("زن خیانتکار" in (getattr(sig, "strategy_name", "") or ""))
+    is_kheyanatkar = "زن خیانتکار" in (getattr(sig, "strategy_name", "") or "")
     header_line = (
         "سیگنال جدید(استراتژی زن خیانتکار) 🚨\n"
         if is_kheyanatkar
@@ -261,7 +261,11 @@ def format_lifecycle_event(ev: dict) -> str:
     sig_num = sig.get("signal_num")
     num_label = f"سیگنال #{sig_num}" if sig_num is not None else "سیگنال"
     sym = sig.get("symbol", "XAU/USD")
-    sym_label = f"{sym} (استراتژی زن خیانتکار)" if sym == "GBP/USD" else sym
+    sym_label = (
+        f"{sym} (استراتژی زن خیانتکار)"
+        if "زن خیانتکار" in (sig.get("strategy_name", "") or "")
+        else sym
+    )
     decimals = int(sig.get("decimals", 5 if sym in ("EUR/USD", "GBP/USD") else 2))
     is_fx = sym in ("EUR/USD", "GBP/USD") or decimals >= 4
 
