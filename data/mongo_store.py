@@ -188,10 +188,73 @@ def _purge_pre_launch_signals(db) -> None:
         logger.warning(f"Pre-launch MongoDB cleanup warning: {_mask_mongo_err(e)}")
 
 
+def _upsert_collection(db, coll_name: str, items: List[dict]) -> None:
+    from pymongo import UpdateOne
+
+    ops = []
+    for s in items:
+        if not isinstance(s, dict):
+            continue
+        sid = s.get("id") or f"{s.get('symbol', 'XAU/USD')}_{s.get('signal_num', '')}_{s.get('timestamp_utc', '')}"
+        doc = {k: v for k, v in s.items() if k != "_id"}
+        doc["id"] = sid
+        ops.append(UpdateOne({"_id": sid}, {"$set": doc}, upsert=True))
+    if ops:
+        db[coll_name].bulk_write(ops, ordered=False)
+
+
+def mongo_load_collection(coll_name: str, max_docs: int = 200) -> Optional[List[dict]]:
+    """Load sorted signal/record documents from an isolated MongoDB collection, or None if unavailable."""
+    db = _get_db()
+    if db is None:
+        return None
+    try:
+        return list(
+            db[coll_name]
+            .find({}, {"_id": 0})
+            .sort([("timestamp_utc", -1), ("signal_num", -1)])
+            .limit(max_docs)
+        )
+    except Exception as e:
+        logger.warning(f"MongoDB load_collection({coll_name}) failed: {_mask_mongo_err(e)}")
+        return None
+
+
+def mongo_save_collection(coll_name: str, items: List[dict]) -> bool:
+    """Upsert signal/record documents into an isolated MongoDB collection."""
+    db = _get_db()
+    if db is None:
+        return False
+    try:
+        _upsert_collection(db, coll_name, items or [])
+        return True
+    except Exception as e:
+        logger.warning(f"MongoDB save_collection({coll_name}) failed: {_mask_mongo_err(e)}")
+        return False
+
+
+def mongo_update_market_snapshot(market_key: str, market_snapshot: Dict[str, Any]) -> bool:
+    """Update a single market snapshot key inside dashboard_meta.latest without clobbering siblings."""
+    db = _get_db()
+    if db is None:
+        return False
+    try:
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db["dashboard_meta"].update_one(
+            {"_id": "latest"},
+            {"$set": {market_key: market_snapshot, "synced_at_utc": now_iso}},
+            upsert=True,
+        )
+        return True
+    except Exception as e:
+        logger.warning(f"MongoDB update_market_snapshot({market_key}) failed: {_mask_mongo_err(e)}")
+        return False
+
+
 def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
     """
-    Load primary signals, isolated GBP/USD signals (`gbpusd_signals`), and dashboard metadata from MongoDB.
-    Returns None if MongoDB is unavailable or empty (so caller can seed from local cache on first run).
+    Load primary, GBP/USD, BTC/USD, and AI signals + dashboard metadata from MongoDB.
+    Returns None if MongoDB is unavailable or completely empty (so caller can seed from local cache).
     """
     db = _get_db()
     if db is None:
@@ -211,17 +274,32 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
             .sort([("timestamp_utc", -1), ("signal_num", -1)])
             .limit(max_signals)
         )
+        btc_docs = list(
+            db["btcusd_signals"]
+            .find({}, {"_id": 0})
+            .sort([("timestamp_utc", -1), ("signal_num", -1)])
+            .limit(max_signals)
+        )
+        ai_docs = list(
+            db["ai_signals"]
+            .find({}, {"_id": 0})
+            .sort([("timestamp_utc", -1), ("signal_num", -1)])
+            .limit(max_signals)
+        )
         meta = db["dashboard_meta"].find_one({"_id": "latest"}) or {}
-        if not sig_docs and not gbp_docs and not meta:
+        if not sig_docs and not gbp_docs and not btc_docs and not ai_docs and not meta:
             return None
         return {
             "signals": sig_docs,
             "gbpusd_signals": gbp_docs,
+            "btcusd_signals": btc_docs,
+            "ai_signals": ai_docs,
             "news": meta.get("news", []) if isinstance(meta.get("news"), list) else [],
             "news_updated_utc": meta.get("news_updated_utc", ""),
             "updated_at_tehran": meta.get("updated_at_tehran", ""),
             "market": meta.get("market", {}) if isinstance(meta.get("market"), dict) else {},
             "gbpusd_market": meta.get("gbpusd_market", {}) if isinstance(meta.get("gbpusd_market"), dict) else {},
+            "btcusd_market": meta.get("btcusd_market", {}) if isinstance(meta.get("btcusd_market"), dict) else {},
         }
     except Exception as e:
         logger.warning(f"MongoDB load_history failed: {_mask_mongo_err(e)}")
@@ -229,41 +307,32 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
 
 
 def mongo_save_history(history: Dict[str, Any]) -> bool:
-    """Upsert primary and GBP/USD signals into isolated MongoDB collections + save dashboard metadata."""
+    """Upsert primary, GBP/USD, BTC/USD, and AI signals into isolated MongoDB collections + metadata."""
     db = _get_db()
     if db is None:
         return False
     try:
-        from pymongo import UpdateOne
-
-        def _upsert_collection(coll_name: str, items: List[dict]) -> None:
-            ops = []
-            for s in items:
-                if not isinstance(s, dict):
-                    continue
-                sid = s.get("id") or f"{s.get('symbol', 'XAU/USD')}_{s.get('signal_num', '')}_{s.get('timestamp_utc', '')}"
-                doc = {k: v for k, v in s.items() if k != "_id"}
-                doc["id"] = sid
-                ops.append(UpdateOne({"_id": sid}, {"$set": doc}, upsert=True))
-            if ops:
-                db[coll_name].bulk_write(ops, ordered=False)
-
-        _upsert_collection("signals", history.get("signals", []) or [])
-        _upsert_collection("gbpusd_signals", history.get("gbpusd_signals", []) or [])
+        _upsert_collection(db, "signals", history.get("signals", []) or [])
+        _upsert_collection(db, "gbpusd_signals", history.get("gbpusd_signals", []) or [])
+        if history.get("btcusd_signals"):
+            _upsert_collection(db, "btcusd_signals", history.get("btcusd_signals", []) or [])
+        if history.get("ai_signals"):
+            _upsert_collection(db, "ai_signals", history.get("ai_signals", []) or [])
 
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        meta_set: Dict[str, Any] = {
+            "news": history.get("news", []),
+            "news_updated_utc": history.get("news_updated_utc", ""),
+            "updated_at_tehran": history.get("updated_at_tehran", ""),
+            "market": history.get("market", {}),
+            "gbpusd_market": history.get("gbpusd_market", {}),
+            "synced_at_utc": now_iso,
+        }
+        if history.get("btcusd_market"):
+            meta_set["btcusd_market"] = history["btcusd_market"]
         db["dashboard_meta"].update_one(
             {"_id": "latest"},
-            {
-                "$set": {
-                    "news": history.get("news", []),
-                    "news_updated_utc": history.get("news_updated_utc", ""),
-                    "updated_at_tehran": history.get("updated_at_tehran", ""),
-                    "market": history.get("market", {}),
-                    "gbpusd_market": history.get("gbpusd_market", {}),
-                    "synced_at_utc": now_iso,
-                }
-            },
+            {"$set": meta_set},
             upsert=True,
         )
         return True

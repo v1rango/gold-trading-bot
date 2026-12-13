@@ -93,9 +93,11 @@ from strategies.btc_sweep_engine import BTC_SWEEP_STRATEGY_NAME, scan_btc_sweep_
 from data.dashboard_export import (
     _evaluate_open_signals,
     _load_history,
+    export_btcusd_dashboard_snapshot,
     export_dashboard_snapshot,
     get_economic_calendar,
 )
+from data.mongo_store import is_mongo_enabled, mongo_load_collection, mongo_save_collection
 
 logger = logging.getLogger("scanner")
 _STATE_LOCK = threading.Lock()
@@ -584,25 +586,11 @@ _AI_LABELS = {"EURUSD": "EUR/USD", "GBPUSD": "GBP/USD", "BTCUSD": "BTC/USD"}
 
 
 def _load_ai_history() -> list:
-    p = Path(AI_HISTORY_FILE)
-    if p.exists():
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return data
-        except Exception as e:
-            logger.warning(f"AI history read warning: {e}")
-    return []
+    return _load_collection_with_mongo(AI_HISTORY_FILE, "ai_signals")
 
 
 def _save_ai_history(records: list) -> None:
-    p = Path(AI_HISTORY_FILE)
-    try:
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(records[-200:], ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(p)
-    except Exception as e:
-        logger.warning(f"AI history save warning: {e}")
+    _save_collection_with_mongo(AI_HISTORY_FILE, "ai_signals", records)
 
 
 def run_ai_scan(
@@ -872,6 +860,26 @@ _BTC_SWEEP_STATE_FILE = "state_btc_sweep.json"
 _BTC_SWEEP_HISTORY_FILE = "btc_sweep_history.json"
 
 
+def _load_collection_with_mongo(path: str, mongo_coll: str) -> list:
+    local = _load_json_list(path)
+    if is_mongo_enabled():
+        remote = mongo_load_collection(mongo_coll, max_docs=200)
+        if remote:
+            return remote
+        if remote is not None and local:
+            if mongo_save_collection(mongo_coll, local[-200:]):
+                logger.info(f"Migrated {len(local)} local {path} records to MongoDB ({mongo_coll}).")
+            return local
+    return local
+
+
+def _save_collection_with_mongo(path: str, mongo_coll: str, records: list) -> None:
+    trimmed = (records or [])[-200:]
+    _save_json_list(path, trimmed)
+    if is_mongo_enabled():
+        mongo_save_collection(mongo_coll, trimmed)
+
+
 def _load_json_list(path: str) -> list:
     p = Path(path)
     if p.exists():
@@ -900,7 +908,7 @@ def run_btc_sweep_scan(
     target_chat_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> None:
-    """Fetch BTC 1H/5M, evaluate the coded 1H liquidity-sweep (RR 1:3), alert Telegram."""
+    """Fetch BTC 1H/5M, evaluate the coded 1H liquidity-sweep (RR 1:3), alert Telegram & sync Mongo/dashboard."""
     df1h = calculate_indicators(get_btc_candles("1h", 350))
     df5m = get_btc_candles("5m", 400)
     price = get_btc_price()
@@ -932,10 +940,13 @@ def run_btc_sweep_scan(
     sent_any = False
     with _STATE_LOCK:
         state = load_state(_BTC_SWEEP_STATE_FILE)
-        history = _load_json_list(_BTC_SWEEP_HISTORY_FILE)
+        history = _load_collection_with_mongo(_BTC_SWEEP_HISTORY_FILE, "btcusd_signals")
+        for rec in history:
+            if isinstance(rec, dict) and rec.get("symbol") == "BTC/USD":
+                rec["symbol"] = "BTCUSD"
         if history:
             try:
-                lifecycle_events = _evaluate_open_signals(history, df5m, active_symbol="BTC/USD")
+                lifecycle_events = _evaluate_open_signals(history, df5m, active_symbol="BTCUSD")
             except Exception as e:
                 logger.warning(f"BTC sweep evaluate warning: {e}")
         has_open = any(r.get("auto_outcome", "OPEN") == "OPEN" for r in history)
@@ -976,14 +987,15 @@ def run_btc_sweep_scan(
                 state.setdefault("last_dir_utc", {})[sig.direction] = (now_utc or datetime.now(timezone.utc)).isoformat()
                 ts_iso = (now_utc or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 history.insert(0, {
-                    "id": hashlib.sha1(f"BTC/USD|{sig.candle_ts}|{sig.direction}|{sig.entry}".encode()).hexdigest()[:12],
-                    "symbol": "BTC/USD", "decimals": BTC_DECIMALS, "signal_num": next_num,
+                    "id": hashlib.sha1(f"BTCUSD|{sig.candle_ts}|{sig.direction}|{sig.entry}".encode()).hexdigest()[:12],
+                    "symbol": "BTCUSD", "decimals": BTC_DECIMALS, "signal_num": next_num,
                     "timestamp_utc": ts_iso,
                     "timestamp_tehran": (now_utc or datetime.now(timezone.utc)).astimezone(TIMEZONE).strftime("%Y-%m-%d %H:%M"),
                     "strategy_name": sig.strategy_name, "timeframe": sig.timeframe,
                     "direction": sig.direction, "entry": sig.entry,
                     "stop_loss": sig.stop_loss, "take_profit": sig.take_profit,
                     "rr_ratio": sig.rr_ratio, "win_probability": sig.win_probability,
+                    "commission_pips": 10.0,
                     "reasons": [f"{c.name}: {c.detail}" for c in sig.checks if c.passed],
                     "auto_outcome": "OPEN",
                     "spread_pips": round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])), 2),
@@ -993,7 +1005,18 @@ def run_btc_sweep_scan(
                 logger.info(f"BTC sweep signal sent: #{next_num} {sig.direction} entry={sig.entry} TP={sig.take_profit} SL={sig.stop_loss}")
                 break
         save_state(state, _BTC_SWEEP_STATE_FILE)
-        _save_json_list(_BTC_SWEEP_HISTORY_FILE, history)
+        _save_collection_with_mongo(_BTC_SWEEP_HISTORY_FILE, "btcusd_signals", history)
+        try:
+            export_btcusd_dashboard_snapshot(
+                price=price,
+                df1h=df1h,
+                df5m=df5m,
+                btc_signals=history,
+                reason=reason,
+                risk_info=risk_info,
+            )
+        except Exception as e:
+            logger.warning(f"BTCUSD dashboard export warning (non-fatal): {e}")
 
     for ev in lifecycle_events:
         try:

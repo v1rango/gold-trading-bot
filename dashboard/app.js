@@ -60,7 +60,8 @@ const INSTRUMENT_CONFIG = {
 };
 
 function getInstrumentConfig(sym = activeSymbol) {
-  return INSTRUMENT_CONFIG[sym] || INSTRUMENT_CONFIG["EUR/USD"];
+  const key = sym === "BTC/USD" ? "BTCUSD" : sym;
+  return INSTRUMENT_CONFIG[key] || INSTRUMENT_CONFIG["EUR/USD"];
 }
 
 function formatInstrumentPrice(val, decimals = 5, isFx = true, pricePrefix = "") {

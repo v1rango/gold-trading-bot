@@ -2612,3 +2612,58 @@ def test_ai_key_levels_guard_rejects_tp_through_major_support():
     df30 = _make_eurusd_indicator_df(120, "30min", bullish=True, start_utc="2026-11-20 00:00:00")
     snap = build_snapshot("EURUSD", df30, df30, {"price": 1.29201}, [], df_daily=daily)
     assert snap["key_levels_daily"]["nearest_support_below"] == pytest.approx(1.2800, abs=1e-5)
+
+
+def test_btc_and_ai_mongo_persistence_and_dashboard_merge(monkeypatch, tmp_path):
+    from data import dashboard_export
+    from strategies import scan_runner
+
+    local_ai = tmp_path / "ai_hist.json"
+    local_ai.write_text(
+        json.dumps([{"id": "ai_1", "symbol": "EUR/USD", "timestamp_utc": "2026-12-12T10:00:00Z", "signal_num": 1}]),
+        encoding="utf-8",
+    )
+    saved_colls = {}
+    monkeypatch.setattr(scan_runner, "is_mongo_enabled", lambda: True)
+    monkeypatch.setattr(scan_runner, "mongo_load_collection", lambda coll, max_docs=200: saved_colls.get(coll, []))
+    monkeypatch.setattr(
+        scan_runner,
+        "mongo_save_collection",
+        lambda coll, items: saved_colls.__setitem__(coll, list(items)) or True,
+    )
+
+    loaded = scan_runner._load_collection_with_mongo(str(local_ai), "ai_signals")
+    assert len(loaded) == 1 and loaded[0]["id"] == "ai_1"
+    assert saved_colls["ai_signals"][0]["id"] == "ai_1"
+
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+    hist_path.write_text(json.dumps({"signals": [], "gbpusd_signals": [], "news": []}), encoding="utf-8")
+
+    indices_payload = {
+        "us30_signals": [{"id": "us30_1", "symbol": "US30", "timestamp_utc": "2026-12-10T19:40:39Z"}],
+        "btcusd_signals": [{"id": "btc_old", "symbol": "BTCUSD", "timestamp_utc": "2026-12-09T14:01:13Z", "signal_num": 2}],
+        "us30_market": {"symbol": "US30", "price": 49142.0},
+        "btcusd_market": {"symbol": "BTCUSD", "price": 46768.97},
+    }
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: True)
+    monkeypatch.setattr(dashboard_export, "mongo_load_history", lambda: json.loads(hist_path.read_text(encoding="utf-8")))
+    monkeypatch.setattr(dashboard_export, "mongo_save_history", lambda h: True)
+    monkeypatch.setattr(dashboard_export, "mongo_load_indices_snapshot", lambda symbols=("US30", "BTCUSD"), max_signals=80: indices_payload)
+
+    df1h = _make_eurusd_indicator_df(60, "1h", bullish=True, start_utc="2026-12-12 00:00:00")
+    df5m = _make_eurusd_indicator_df(60, "5min", bullish=True, start_utc="2026-12-13 10:00:00")
+    dashboard_export.export_btcusd_dashboard_snapshot(
+        price={"price": 48500.0, "bid": 48495.0, "ask": 48505.0, "source": "BINANCE:BTCUSDT"},
+        df1h=df1h,
+        df5m=df5m,
+        btc_signals=[{"id": "btc_new", "symbol": "BTC/USD", "timestamp_utc": "2026-12-13T12:00:00Z", "signal_num": 1}],
+        reason="BTC ready",
+        risk_info={"spread": 10.0},
+    )
+    written = json.loads(out_path.read_text(encoding="utf-8"))
+    assert written["btcusd_market"]["price"] == 48500.0
+    assert [s["id"] for s in written["btcusd_signals"]] == ["btc_new", "btc_old"]
+    assert written["btcusd_signals"][0]["symbol"] == "BTCUSD"

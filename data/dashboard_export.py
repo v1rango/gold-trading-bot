@@ -70,10 +70,13 @@ def _load_local_history() -> Optional[Dict[str, Any]]:
                 raw_sigs = data.get("signals", [])
                 data["signals"] = [s for s in raw_sigs if not is_retired_eurusd_5m_signal(s)]
                 data.setdefault("gbpusd_signals", [])
+                data.setdefault("btcusd_signals", [])
+                data.setdefault("ai_signals", [])
                 data.setdefault("news", [])
                 data.setdefault("news_updated_utc", "")
                 data.setdefault("market", {})
                 data.setdefault("gbpusd_market", {})
+                data.setdefault("btcusd_market", {})
                 return data
         except Exception as e:
             logger.warning(f"Failed to read {HISTORY_FILE}: {e}")
@@ -86,12 +89,17 @@ def _load_history() -> Dict[str, Any]:
         if remote is not None:
             remote["signals"] = [s for s in remote.get("signals", []) if not is_retired_eurusd_5m_signal(s)]
             remote.setdefault("gbpusd_signals", [])
+            remote.setdefault("btcusd_signals", [])
+            remote.setdefault("ai_signals", [])
             remote.setdefault("gbpusd_market", {})
+            remote.setdefault("btcusd_market", {})
             return remote
         local_seed = _load_local_history()
         if local_seed is not None and (
             local_seed.get("signals")
             or local_seed.get("gbpusd_signals")
+            or local_seed.get("btcusd_signals")
+            or local_seed.get("ai_signals")
             or local_seed.get("news")
             or local_seed.get("market")
         ):
@@ -105,10 +113,13 @@ def _load_history() -> Dict[str, Any]:
     return {
         "signals": [],
         "gbpusd_signals": [],
+        "btcusd_signals": [],
+        "ai_signals": [],
         "news": [],
         "news_updated_utc": "",
         "market": {},
         "gbpusd_market": {},
+        "btcusd_market": {},
     }
 
 
@@ -604,18 +615,115 @@ def _indices_signature(history: Dict[str, Any]) -> tuple:
     )
 
 
+def _merge_signals_by_id(primary: Optional[List[dict]], secondary: Optional[List[dict]], limit: int = MAX_SIGNALS_KEEP) -> List[dict]:
+    """Merge two signal lists deduplicated by `id`, keeping primary entries on conflict, newest first."""
+    merged: Dict[str, dict] = {}
+    for src in (secondary or []):
+        if isinstance(src, dict) and src.get("id"):
+            merged[str(src["id"])] = src
+    for src in (primary or []):
+        if isinstance(src, dict) and src.get("id"):
+            merged[str(src["id"])] = src
+    out = list(merged.values())
+    out.sort(key=lambda s: (str(s.get("timestamp_utc") or ""), int(s.get("signal_num") or 0)), reverse=True)
+    return out[:limit]
+
+
 def _attach_indices_to_payload(history: Dict[str, Any], payload: Dict[str, Any]) -> None:
-    """Merge latest US30 & BTCUSD signals and market snapshots from indices_bot DB if available."""
+    """Merge live BTCUSD + AI history from trading_bot with any historical US30/BTC records in indices_bot DB."""
+    local_btc_sigs = list(history.get("btcusd_signals") or [])
+    local_btc_mkt = history.get("btcusd_market") if isinstance(history.get("btcusd_market"), dict) else {}
+
     if is_mongo_enabled():
         snap = mongo_load_indices_snapshot(symbols=("US30", "BTCUSD"), max_signals=MAX_SIGNALS_KEEP)
         if snap:
-            for key in ("us30_signals", "btcusd_signals", "us30_market", "btcusd_market"):
-                if snap.get(key):
-                    history[key] = snap[key]
+            if snap.get("us30_signals"):
+                history["us30_signals"] = snap["us30_signals"]
+            if snap.get("us30_market"):
+                history["us30_market"] = snap["us30_market"]
+            if snap.get("btcusd_signals"):
+                history["btcusd_signals"] = _merge_signals_by_id(local_btc_sigs, snap["btcusd_signals"])
+            elif local_btc_sigs:
+                history["btcusd_signals"] = local_btc_sigs
+            if local_btc_mkt and local_btc_mkt.get("price"):
+                history["btcusd_market"] = local_btc_mkt
+            elif snap.get("btcusd_market"):
+                history["btcusd_market"] = snap["btcusd_market"]
 
-    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals"):
+    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals", "ai_signals"):
         if history.get(key):
             payload[key] = history[key]
+
+
+def export_btcusd_dashboard_snapshot(
+    price: dict,
+    df1h: Optional[pd.DataFrame],
+    df5m: Optional[pd.DataFrame],
+    btc_signals: List[dict],
+    reason: str = "",
+    risk_info: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Persist live BTCUSD market snapshot and BTC sweep signals into MongoDB & dashboard JSON."""
+    history = _load_history()
+    now_utc = datetime.now(timezone.utc)
+    now_tehran = datetime.now(TIMEZONE)
+    ts_utc_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts_tehran_str = now_tehran.strftime("%Y-%m-%d %H:%M")
+
+    risk = risk_info or {}
+    spread_val = risk.get("spread")
+    if spread_val is None and price.get("ask") is not None and price.get("bid") is not None:
+        spread_val = round(abs(float(price["ask"]) - float(price["bid"])), 2)
+
+    normalized_btc = []
+    for s in (btc_signals or []):
+        if isinstance(s, dict):
+            rec = dict(s)
+            if rec.get("symbol") == "BTC/USD":
+                rec["symbol"] = "BTCUSD"
+            normalized_btc.append(rec)
+
+    btc_market = {
+        "symbol": "BTCUSD",
+        "decimals": 2,
+        "price": price.get("price"),
+        "bid": price.get("bid"),
+        "ask": price.get("ask"),
+        "spread": spread_val,
+        "spread_unit": "$",
+        "spread_warning": risk.get("spread_warning", ""),
+        "news_warning": risk.get("news_warning", ""),
+        "change_24h": price.get("change_24h", 0.0),
+        "source": price.get("source", "BINANCE:BTCUSDT"),
+        "broker": "Trendo ECN",
+        "commission_pips": 10.0,
+        "htf_bias": "NEUTRAL",
+        "htf_text": "BTCUSD 1H Liquidity Sweep (RR 1:3)",
+        "reason_1h": reason,
+        "indicators_1h": _extract_tf_snapshot(df1h, 2),
+        "indicators_5m": _extract_tf_snapshot(df5m, 2),
+    }
+
+    history["btcusd_market"] = btc_market
+    history["btcusd_signals"] = _merge_signals_by_id(normalized_btc, history.get("btcusd_signals"))
+    history["updated_at_tehran"] = ts_tehran_str
+
+    payload: Dict[str, Any] = {
+        "updated_at_utc": ts_utc_iso,
+        "updated_at_tehran": ts_tehran_str,
+        "market": history.get("market", {}),
+        "signals": history.get("signals", []),
+        "news": history.get("news", []),
+    }
+    if history.get("gbpusd_market"):
+        payload["gbpusd_market"] = history["gbpusd_market"]
+    if history.get("gbpusd_signals"):
+        payload["gbpusd_signals"] = history["gbpusd_signals"]
+
+    _attach_indices_to_payload(history, payload)
+    _save_history(history)
+    _write_output_json(payload)
+    logger.info(f"BTCUSD dashboard snapshot exported ({len(payload.get('btcusd_signals', []))} signals).")
 
 
 def _news_signature(items: Optional[List[dict]]) -> List[tuple]:
