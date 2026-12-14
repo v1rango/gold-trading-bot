@@ -5,14 +5,20 @@
 }
 
 :root {
-  --bg: #06070A;
+  --bg: #080A0F;
   --bg-glow: radial-gradient(circle at 18% 0%, rgba(124, 92, 255, 0.06), transparent 45%),
              radial-gradient(circle at 82% 8%, rgba(0, 212, 255, 0.05), transparent 40%);
-  --panel: #0C0F14;
-  --panel-solid: #0C0F14;
-  --panel-2: #12161F;
+  --panel: #0F1219;
+  --panel-solid: #0F1219;
+  --panel-2: #161B26;
   --card: #12161F;
-  --hover: #181E2A;
+  --hover: #161B26;
+  --hdr-bg: rgba(15, 18, 25, 0.88);
+  --telemetry-bg: rgba(8, 10, 15, 0.88);
+  --pill-bg: rgba(8, 10, 15, 0.72);
+  --input-bg: rgba(8, 10, 15, 0.82);
+  --lvl-bg: rgba(8, 10, 15, 0.62);
+  --msg-bg: rgba(15, 18, 25, 0.88);
   --line: rgba(255, 255, 255, 0.06);
   --line-strong: rgba(255, 255, 255, 0.12);
   --text: #E9EEF5;
@@ -29,8 +35,70 @@
   --ai-cyan: #00D4FF;
   --ai-grad: linear-gradient(135deg, #7C5CFF, #00D4FF);
   --shadow-soft: 0 12px 34px rgba(0, 0, 0, 0.52);
-  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-theme="light"] {
+  --bg: #F3F5F8;
+  --bg-glow: none;
+  --panel: #FFFFFF;
+  --panel-solid: #FFFFFF;
+  --panel-2: #F8FAFC;
+  --card: #FFFFFF;
+  --hover: #F8FAFC;
+  --hdr-bg: rgba(255, 255, 255, 0.94);
+  --telemetry-bg: #F3F5F8;
+  --pill-bg: #F1F5F9;
+  --input-bg: #F8FAFC;
+  --lvl-bg: #F8FAFC;
+  --msg-bg: #F8FAFC;
+  --line: #E2E8F0;
+  --line-strong: #CBD5E1;
+  --text: #0F172A;
+  --muted: #64748B;
+  --bull: #059669;
+  --bull-bg: #ECFDF5;
+  --bull-border: rgba(5, 150, 105, 0.28);
+  --bear: #DC2626;
+  --bear-bg: #FEF2F2;
+  --bear-border: rgba(220, 38, 38, 0.28);
+  --accent: #2563EB;
+  --accent-bg: rgba(37, 99, 235, 0.10);
+  --ai-purple: #4F46E5;
+  --ai-cyan: #2563EB;
+  --ai-grad: linear-gradient(135deg, #4F46E5, #2563EB);
+  --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.06);
+  --card-inset: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="light"] .ambient-glow { opacity: 0.04; }
+html[data-theme="light"] .wr-ring-track { stroke: rgba(15, 23, 42, 0.09); }
+html[data-theme="light"] .sig-row.is-latest-active {
+  border-color: rgba(5, 150, 105, 0.35);
+  box-shadow: 0 2px 12px rgba(5, 150, 105, 0.08);
+}
+html[data-theme="light"] .sig-row.is-latest-active::before { opacity: 0.45; }
+html[data-theme="light"] .btn-bull {
+  background: linear-gradient(135deg, #059669, #047857);
+  color: #FFFFFF;
+  box-shadow: 0 2px 10px rgba(5, 150, 105, 0.18);
+}
+html[data-theme="light"] .ai-panel {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(37, 99, 235, 0.26);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .cmd-box {
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16);
+}
+html[data-theme="light"] .cmd-mask,
+html[data-theme="light"] .modal-mask {
+  background: rgba(15, 23, 42, 0.36);
+}
+html[data-theme="light"] .ai-foot .btn-solid {
+  color: #FFFFFF;
 }
 
 *,
@@ -247,7 +315,7 @@ button,
 
 .btn-ghost {
   border: 1px solid var(--line);
-  background: rgba(15, 23, 35, 0.5);
+  background: var(--pill-bg);
   color: var(--muted);
   border-radius: 8px;
   height: 28px;
@@ -302,7 +370,7 @@ button,
 .field input,
 .field select {
   height: 36px;
-  background: rgba(10, 16, 23, 0.8);
+  background: var(--input-bg);
   border: 1px solid var(--line);
   border-radius: 9px;
   color: var(--text);
@@ -424,7 +492,7 @@ button,
 /* Header */
 .hdr {
   min-height: 48px;
-  background: rgba(12, 15, 20, 0.86);
+  background: var(--hdr-bg);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--line);
   padding: 4px 16px;
@@ -455,7 +523,7 @@ button,
   gap: 3px;
   padding: 3px;
   border-radius: 999px;
-  background: rgba(10, 16, 23, 0.72);
+  background: var(--pill-bg);
   border: 1px solid var(--line);
 }
 .sym-pill,
@@ -537,7 +605,7 @@ button,
   align-items: center;
   gap: 4px;
   padding: 3px;
-  background: rgba(10, 16, 23, 0.55);
+  background: var(--pill-bg);
   border: 1px solid var(--line);
   border-radius: 999px;
 }
@@ -564,7 +632,7 @@ button,
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   padding: 6px 14px;
-  background: rgba(6, 7, 10, 0.85);
+  background: var(--telemetry-bg);
   border-bottom: 1px solid var(--line);
   max-height: 92px;
   overflow: hidden;
@@ -638,10 +706,10 @@ button,
 }
 
 .subbar {
-  height: 38px;
+  height: 32px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  padding: 0 14px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -654,17 +722,17 @@ button,
   background: transparent;
   color: var(--muted);
   font-family: "JetBrains Mono", monospace;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 8px;
+  padding: 3px 9px;
+  border-radius: 7px;
 }
 .tf-item:hover { color: var(--text); background: var(--hover); }
 .tf-item.active { color: var(--bull); background: var(--bull-bg); }
 
 .tv-canvas {
   flex: 1;
-  min-height: 550px;
+  min-height: 575px;
   width: 100%;
 }
 
@@ -788,6 +856,38 @@ body.zen-mode .chart-desk {
   opacity: 1;
 }
 
+/* Compact Collapsible Row for Closed Signals */
+.sig-row.is-compact {
+  padding: 9px 11px;
+  gap: 0;
+  cursor: pointer;
+}
+.sig-compact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sig-compact-body {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.sig-row.is-compact.is-expanded .sig-compact-body {
+  display: flex;
+}
+.sig-expand-ic {
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 200ms var(--ease-calm);
+}
+.sig-row.is-compact.is-expanded .sig-expand-ic {
+  transform: rotate(180deg);
+}
+
 /* Animated Border Beam on Latest Active Signal */
 .sig-row.is-latest-active {
   border-color: rgba(0, 229, 153, 0.28);
@@ -885,8 +985,8 @@ body.zen-mode .chart-desk {
   gap: 6px;
   padding: 7px 9px;
   border-radius: 8px;
-  background: rgba(6, 7, 10, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: var(--lvl-bg);
+  border: 1px solid var(--line);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -1033,7 +1133,7 @@ body.zen-mode .chart-desk {
 .dir-btn {
   height: 34px;
   border: 1px solid var(--line);
-  background: rgba(10, 16, 23, 0.7);
+  background: var(--input-bg);
   color: var(--muted);
   border-radius: 9px;
   font-size: 12px;
@@ -1051,7 +1151,7 @@ body.zen-mode .chart-desk {
 .out-btn {
   height: 30px;
   border: 1px solid var(--line);
-  background: rgba(10, 16, 23, 0.7);
+  background: var(--input-bg);
   color: var(--muted);
   border-radius: 8px;
   font-size: 10.5px;
@@ -1074,7 +1174,7 @@ body.zen-mode .chart-desk {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--line);
-  background: rgba(10, 16, 23, 0.65);
+  background: var(--lvl-bg);
   border-radius: 10px;
   padding: 10px 12px;
 }
@@ -1083,7 +1183,7 @@ body.zen-mode .chart-desk {
 #equity-canvas {
   width: 100%;
   display: block;
-  background: rgba(10, 16, 23, 0.65);
+  background: var(--lvl-bg);
   border: 1px solid var(--line);
   border-radius: 12px;
 }
@@ -1095,7 +1195,7 @@ body.zen-mode .chart-desk {
 }
 .bd-cell {
   border: 1px solid var(--line);
-  background: rgba(10, 16, 23, 0.55);
+  background: var(--lvl-bg);
   border-radius: 11px;
   padding: 9px 11px;
   display: flex;
@@ -1135,48 +1235,44 @@ body.zen-mode .chart-desk {
 }
 .desk-table tbody tr:hover { background: var(--panel-2); }
 
-/* ── AI Trigger & Drawer (#7C5CFF → #00D4FF Glassmorphic Gradient) ── */
-.ai-trigger {
-  position: fixed;
-  bottom: 16px;
-  left: 16px;
-  z-index: 55;
-  height: 38px;
-  padding: 0 16px;
+/* ── Header AI Button & Slide-Over Drawer ── */
+.ai-hdr-btn {
+  height: 30px;
+  padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(124, 92, 255, 0.45);
-  background: linear-gradient(120deg, rgba(124, 92, 255, 0.24), rgba(0, 212, 255, 0.2), rgba(124, 92, 255, 0.24));
+  border: 1px solid rgba(124, 92, 255, 0.36);
+  background: linear-gradient(120deg, rgba(124, 92, 255, 0.16), rgba(0, 212, 255, 0.14), rgba(124, 92, 255, 0.16));
   background-size: 200% 200%;
   animation: aiShift 7s ease infinite;
-  backdrop-filter: blur(12px);
-  color: #F4F7FF;
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  box-shadow: 0 8px 26px rgba(124, 92, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  gap: 6px;
 }
-.ai-trigger .pulse-dot {
+.ai-hdr-btn .pulse-dot {
+  width: 6px;
+  height: 6px;
   background: var(--ai-cyan);
   box-shadow: 0 0 8px var(--ai-cyan);
 }
-.ai-trigger:hover {
+.ai-hdr-btn:hover,
+.ai-hdr-btn.is-active {
   border-color: var(--ai-cyan);
-  transform: translateY(-2px);
-  box-shadow: 0 10px 30px rgba(0, 212, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: 0 0 16px rgba(0, 212, 255, 0.22);
 }
-.ai-trigger.has-new-signal {
+.ai-hdr-btn.has-new-signal {
   animation: aiShift 7s ease infinite, aiNewPulse 1.4s ease-out 2;
 }
 
 .ai-panel {
   position: fixed;
-  bottom: 16px;
-  left: 16px;
-  width: min(390px, calc(100vw - 32px));
-  height: min(520px, calc(100vh - 44px));
-  background: rgba(12, 15, 20, 0.94);
+  top: 56px;
+  left: 14px;
+  width: min(390px, calc(100vw - 28px));
+  height: min(560px, calc(100vh - 72px));
+  background: rgba(15, 18, 25, 0.96);
   backdrop-filter: blur(18px);
   border: 1px solid rgba(124, 92, 255, 0.34);
   border-radius: 16px;
@@ -1212,7 +1308,7 @@ body.zen-mode .chart-desk {
 .q-chip {
   white-space: nowrap;
   border: 1px solid var(--line);
-  background: rgba(10, 16, 23, 0.7);
+  background: var(--pill-bg);
   color: var(--muted);
   border-radius: 999px;
   padding: 4px 10px;
@@ -1238,7 +1334,7 @@ body.zen-mode .chart-desk {
 }
 .msg.bot {
   align-self: flex-start;
-  background: rgba(10, 16, 23, 0.75);
+  background: var(--msg-bg);
   border: 1px solid var(--line);
 }
 .msg.user {
@@ -1256,7 +1352,7 @@ body.zen-mode .chart-desk {
 .ai-foot input {
   flex: 1;
   height: 34px;
-  background: rgba(10, 16, 23, 0.8);
+  background: var(--input-bg);
   border: 1px solid var(--line);
   border-radius: 9px;
   color: var(--text);

@@ -86,6 +86,14 @@
           <button type="button" class="lot-pill" data-lot="0.03">0.03</button>
         </div>
         <span id="last-updated-text" class="mono sync-ts">--</span>
+        <button id="ai-fab" class="ai-hdr-btn hidden" aria-label="دستیار هوش مصنوعی" title="دستیار هوشمند AI">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>AI</span>
+        </button>
+        <button id="btn-theme-toggle" class="icon-btn" aria-label="تغییر تم" title="تغییر تم روشن/تیره (T)">
+          <svg id="theme-icon-sun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
         <button id="btn-cmd-palette" class="icon-btn cmd-trigger" aria-label="پالت فرمان سریع" title="جستجوی سریع (Ctrl + K)">
           <span class="mono kbd-mini">⌘K</span>
         </button>
@@ -310,11 +318,6 @@
   </div>
 
   <!-- ══════════════════ AI ASSISTANT ══════════════════ -->
-  <button id="ai-fab" class="ai-trigger hidden" aria-label="دستیار هوش مصنوعی">
-    <span class="pulse-dot" aria-hidden="true"></span>
-    <span>دستیار AI</span>
-  </button>
-
   <aside id="ai-drawer" class="ai-panel hidden" aria-label="چت‌بات">
     <div class="ai-top">
       <div>
@@ -331,6 +334,7 @@
     </div>
 
     <div class="ai-quick">
+      <button class="q-chip" data-q="سیگنال فعال فعلی (نقطه ورود، استاپ، تارگت و R:R) رو بر اساس قیمت لحظه‌ای تحلیل کن.">تحلیل سیگنال فعال</button>
       <button class="q-chip" data-q="قیمت لحظه‌ای نماد فعال و وضعیت اندیکاتورها الان چطوره؟">قیمت و اندیکاتور</button>
       <button class="q-chip" data-q="اخبار مهم اقتصادی امروز برای دلار و بازار چیا هستن؟">اخبار امروز</button>
       <button class="q-chip" data-q="عملکرد ژورنال معاملاتی و وین‌ریت من رو تحلیل کن.">تحلیل وین‌ریت</button>

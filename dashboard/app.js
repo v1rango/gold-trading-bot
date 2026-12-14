@@ -147,6 +147,7 @@ const STORAGE_KEYS = {
   SESSION: "gold_dash_session",
   JOURNAL: "gold_dash_journal_v1",
   SETTINGS: "gold_dash_settings_v1",
+  THEME: "gold_dash_theme",
 };
 
 const PROVIDER_DEFAULTS = {
@@ -160,7 +161,9 @@ let dashboardData = null;
 let liveBrowserQuote = null;
 let prevBrowserPrice = null;
 let knownSignalIds = new Set();
+let expandedSignalIds = new Set();
 let zenMode = false;
+let currentTheme = localStorage.getItem("gold_dash_theme") === "light" ? "light" : "dark";
 let signalRailFilter = "ALL";
 let currentFilter = "ALL";
 let currentChartTf = "15";
@@ -169,6 +172,26 @@ let activeSymbol = "EUR/USD";
 let selectedLot = 0.01;
 let chatHistory = [];
 let initialized = false;
+
+function isDarkTheme() {
+  return currentTheme !== "light";
+}
+
+function applyTheme(nextTheme, rerenderChart = true) {
+  currentTheme = nextTheme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", currentTheme);
+  localStorage.setItem(STORAGE_KEYS.THEME, currentTheme);
+  const sun = document.getElementById("theme-icon-sun");
+  const moon = document.getElementById("theme-icon-moon");
+  if (sun && moon) {
+    sun.classList.toggle("hidden", currentTheme === "light");
+    moon.classList.toggle("hidden", currentTheme !== "light");
+  }
+  if (rerenderChart && initialized) {
+    renderTradingView(currentChartTf);
+    if (activeView === "journal") renderJournal();
+  }
+}
 
 // ─── Utilities ──────────────────────────────────────────────────────────────
 
@@ -399,32 +422,38 @@ function renderTradingView(tf = currentChartTf) {
   }
 
   const inst = getActiveInstrument();
+  const isDark = isDarkTheme();
+  const bg = isDark ? "#080A0F" : "#FFFFFF";
+  const grid = isDark ? "rgba(255, 255, 255, 0.04)" : "rgba(15, 23, 42, 0.05)";
+  const upCol = isDark ? "#00E599" : "#059669";
+  const dnCol = isDark ? "#FF4D6A" : "#DC2626";
+
   new TradingView.widget({
     autosize: true,
     symbol: inst.tvSymbol,
     interval: tf,
     timezone: "Asia/Tehran",
-    theme: "dark",
+    theme: isDark ? "dark" : "light",
     style: "1",
     locale: "en",
     enable_publishing: false,
-    hide_top_toolbar: false,
+    hide_top_toolbar: true,
     hide_legend: false,
     save_image: false,
     container_id: "tv-chart-container",
-    backgroundColor: "#06070A",
-    gridColor: "rgba(255, 255, 255, 0.04)",
+    backgroundColor: bg,
+    gridColor: grid,
     overrides: {
-      "paneProperties.background": "#06070A",
+      "paneProperties.background": bg,
       "paneProperties.backgroundType": "solid",
-      "paneProperties.vertGridProperties.color": "rgba(255, 255, 255, 0.04)",
-      "paneProperties.horzGridProperties.color": "rgba(255, 255, 255, 0.04)",
-      "mainSeriesProperties.candleStyle.upColor": "#00E599",
-      "mainSeriesProperties.candleStyle.downColor": "#FF4D6A",
-      "mainSeriesProperties.candleStyle.borderUpColor": "#00E599",
-      "mainSeriesProperties.candleStyle.borderDownColor": "#FF4D6A",
-      "mainSeriesProperties.candleStyle.wickUpColor": "#00E599",
-      "mainSeriesProperties.candleStyle.wickDownColor": "#FF4D6A",
+      "paneProperties.vertGridProperties.color": grid,
+      "paneProperties.horzGridProperties.color": grid,
+      "mainSeriesProperties.candleStyle.upColor": upCol,
+      "mainSeriesProperties.candleStyle.downColor": dnCol,
+      "mainSeriesProperties.candleStyle.borderUpColor": upCol,
+      "mainSeriesProperties.candleStyle.borderDownColor": dnCol,
+      "mainSeriesProperties.candleStyle.wickUpColor": upCol,
+      "mainSeriesProperties.candleStyle.wickDownColor": dnCol,
     },
   });
 }
@@ -892,7 +921,7 @@ function renderBotSignals(signals) {
       if (!isClosed) {
         const prog = livePx != null ? computeSignalProgress(s, livePx) : null;
         const pct = prog ? prog.pct : 50;
-        const thumbColor = prog && !prog.towardsTp ? "#FF4D6A" : "#00E599";
+        const thumbColor = prog && !prog.towardsTp ? "var(--bear)" : "var(--bull)";
         const pctLbl = prog ? `${prog.pct.toFixed(0)}% به TP` : "در حال رصد";
         progressBarHtml = `
           <div class="sl-tp-wrap" data-prog-sig="${escapeHtml(s.id)}">
@@ -915,6 +944,47 @@ function renderBotSignals(signals) {
       const manualTag = manualEntry ? `<span class="tag tag-accent">بسته دستی</span>` : "";
       const delayMs = Math.min(idx * 35, 280);
 
+      const levelBoxHtml = `
+        <div class="sig-lvl mono">
+          <div><span class="muted">IN</span><span>${escapeHtml(fmtLvl(s.entry))}</span></div>
+          <div><span class="muted">SL</span><span class="text-bear">${escapeHtml(fmtLvl(s.stop_loss))}</span></div>
+          <div><span class="muted">TP</span><span class="text-bull">${escapeHtml(fmtLvl(s.take_profit))}</span></div>
+          <div><span class="muted">R:R</span><span>1:${escapeHtml(s.rr_ratio)}</span></div>
+        </div>`;
+
+      if (isClosed) {
+        const isExpanded = expandedSignalIds.has(s.id);
+        return `
+          <div class="sig-row ${rowClass} is-compact ${isExpanded ? "is-expanded" : ""}" data-compact-sig="${escapeHtml(s.id)}" style="animation-delay:${delayMs}ms">
+            <div class="sig-compact-head">
+              <div class="row-xs">
+                ${numTag}
+                ${symTag}
+                ${dirTag}
+                ${autoPill}
+                ${beTag}
+                ${manualTag}
+              </div>
+              <div class="row-xs">
+                <span class="muted mono">${escapeHtml((s.timestamp_tehran || "").slice(5))}</span>
+                <span class="sig-expand-ic" aria-hidden="true">▾</span>
+              </div>
+            </div>
+            <div class="sig-compact-body">
+              <div class="sig-top">
+                <strong style="font-size:11.5px">${escapeHtml(s.strategy_name)}</strong>
+                ${confTag}
+              </div>
+              ${levelBoxHtml}
+              <div class="sig-foot-auto">
+                <span class="muted mono">${escapeHtml(s.timestamp_tehran)}</span>
+                <button class="mini-act" data-sig-edit="${escapeHtml(s.id)}" title="ثبت دستی سود یا ضرر">ویرایش</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
       return `
         <div class="sig-row ${rowClass}" style="animation-delay:${delayMs}ms">
           <div class="sig-top">
@@ -932,12 +1002,7 @@ function renderBotSignals(signals) {
               <span class="muted mono">${escapeHtml(s.timestamp_tehran)}</span>
             </div>
           </div>
-          <div class="sig-lvl mono">
-            <div><span class="muted">IN</span><span>${escapeHtml(fmtLvl(s.entry))}</span></div>
-            <div><span class="muted">SL</span><span class="text-bear">${escapeHtml(fmtLvl(s.stop_loss))}</span></div>
-            <div><span class="muted">TP</span><span class="text-bull">${escapeHtml(fmtLvl(s.take_profit))}</span></div>
-            <div><span class="muted">R:R</span><span>1:${escapeHtml(s.rr_ratio)}</span></div>
-          </div>
+          ${levelBoxHtml}
           ${progressBarHtml}
           <div class="sig-foot-auto">
             ${autoPill}
@@ -948,8 +1013,20 @@ function renderBotSignals(signals) {
     })
     .join("");
 
+  el.querySelectorAll("[data-compact-sig]").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("[data-sig-edit]")) return;
+      const sigId = row.getAttribute("data-compact-sig");
+      if (!sigId) return;
+      const expanded = row.classList.toggle("is-expanded");
+      if (expanded) expandedSignalIds.add(sigId);
+      else expandedSignalIds.delete(sigId);
+    });
+  });
+
   el.querySelectorAll("[data-sig-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
       const sigId = btn.getAttribute("data-sig-edit");
       const sig = signals.find((x) => x.id === sigId);
       if (sig) openQuickEditModal(sig);
@@ -1219,12 +1296,19 @@ function renderEquityCurve(points) {
   ctx.stroke();
   ctx.setLineDash([]);
 
+  const isDark = isDarkTheme();
+  const bullColor = isDark ? "#00E599" : "#059669";
+  const bearColor = isDark ? "#FF4D6A" : "#DC2626";
+  const bullGlow = isDark ? "rgba(0, 229, 153, 0.24)" : "rgba(5, 150, 105, 0.20)";
+  const bearGlow = isDark ? "rgba(255, 77, 106, 0.24)" : "rgba(220, 38, 38, 0.18)";
+  const fadeEnd = isDark ? "rgba(8, 10, 15, 0)" : "rgba(255, 255, 255, 0)";
+
   const lastVal = points[points.length - 1];
-  const lineColor = lastVal >= 0 ? "#00E599" : "#FF4D6A";
+  const lineColor = lastVal >= 0 ? bullColor : bearColor;
 
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, lastVal >= 0 ? "rgba(0, 229, 153, 0.24)" : "rgba(255, 77, 106, 0.24)");
-  grad.addColorStop(1, "rgba(6, 7, 10, 0)");
+  grad.addColorStop(0, lastVal >= 0 ? bullGlow : bearGlow);
+  grad.addColorStop(1, fadeEnd);
 
   const coords = points.map((v, i) => ({ x: toX(i), y: toY(v), v }));
 
@@ -1255,7 +1339,7 @@ function renderEquityCurve(points) {
     const up = pt.v >= coords[i - 1].v;
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, i === coords.length - 1 ? 4 : 2.6, 0, Math.PI * 2);
-    ctx.fillStyle = up ? "#00E599" : "#FF4D6A";
+    ctx.fillStyle = up ? bullColor : bearColor;
     ctx.fill();
   });
 }
@@ -1546,6 +1630,9 @@ function buildLiveAiContext() {
   const stats = computeJournalStats(getMergedJournal(selectedLot));
   const todayNews = (dashboardData?.news || []).filter((n) => n.is_today);
   const recentSignals = getActiveSignals().slice(0, 5);
+  const activeOpen = getActiveSignals().find(
+    (s) => (!s.auto_outcome || s.auto_outcome === "OPEN") && !findManualOutcomeForSignal(s.id)
+  );
 
   const inst = getActiveInstrument();
   return `تو دستیار تریدر حرفه‌ای (${inst.symbol}) هستی. به فارسی دقیق، کوتاه و بدون حاشیه جواب بده. فقط به اعداد واقعی زیر استناد کن:
@@ -1560,6 +1647,9 @@ function buildLiveAiContext() {
 - اندیکاتور 30M: ${JSON.stringify(m.indicators_30m || {})}
 - اندیکاتور 15M: ${JSON.stringify(m.indicators_15m || {})}
 - اندیکاتور 5M: ${JSON.stringify(m.indicators_5m || {})}
+
+[سیگنال فعال فعلی]
+${activeOpen ? `- ${activeOpen.symbol || inst.symbol} | جهت: ${activeOpen.direction} | استراتژی: ${activeOpen.strategy_name} (${activeOpen.timeframe}) | ورود: ${activeOpen.entry} | SL: ${activeOpen.stop_loss} | TP: ${activeOpen.take_profit} | R:R: ${activeOpen.rr_ratio} | BE: ${activeOpen.be_outcome || "OPEN"}` : "- هم‌اکنون سیگنال فعالی باز نیست."}
 
 [اخبار EUR/USD امروز]
 ${todayNews.length ? todayNews.map((n) => `- ${n.tehran_time} | ${n.impact} | ${n.title} | پیش‌بینی:${n.forecast || "-"} قبلی:${n.previous || "-"} واقعی:${n.actual || "-"}`).join("\n") : "- خبر مهمی برای امروز ثبت نشده است."}
@@ -1648,14 +1738,16 @@ function setupAiChatbot() {
   const input = document.getElementById("ai-input");
 
   fab.addEventListener("click", () => {
-    drawer.classList.remove("hidden");
-    fab.classList.add("hidden");
-    input.focus();
+    const isHidden = drawer.classList.toggle("hidden");
+    fab.classList.toggle("is-active", !isHidden);
+    if (!isHidden) {
+      input.focus();
+    }
   });
 
   document.getElementById("ai-btn-close").addEventListener("click", () => {
     drawer.classList.add("hidden");
-    fab.classList.remove("hidden");
+    fab.classList.remove("is-active");
   });
 
   document.getElementById("ai-btn-settings").addEventListener("click", openSettingsModal);
@@ -1820,6 +1912,7 @@ function setupCommandPalette() {
     { label: "فیلتر ژورنال: معاملات در جریان", meta: "Filter", kw: "open باز جریان", run: () => setJournalFilter("OPEN") },
     { label: "فیلتر ژورنال: نمایش همه معاملات", meta: "Filter", kw: "all همه", run: () => setJournalFilter("ALL") },
     { label: "تغییر حالت تمرکز (Zen Mode)", meta: "Shortcut: Z", kw: "zen focus تمام صفحه تمرکز", run: () => toggleZenMode() },
+    { label: "تغییر تم (Light / Dark)", meta: "Shortcut: T", kw: "theme light dark تم روشن تاریک", run: () => applyTheme(isDarkTheme() ? "light" : "dark", true) },
     { label: "باز کردن دستیار هوشمند AI", meta: "AI", kw: "ai دستیار چت", run: () => document.getElementById("ai-fab")?.click() },
     { label: "بروزرسانی لحظه‌ای قیمت و سیگنال", meta: "Action", kw: "refresh آپدیت بروزرسانی", run: () => document.getElementById("btn-refresh")?.click() },
     { label: "باز کردن تنظیمات", meta: "Settings", kw: "settings تنظیمات api", run: () => openSettingsModal() },
@@ -1914,6 +2007,9 @@ function setupCommandPalette() {
     if (e.key.toLowerCase() === "z" && !document.getElementById("app-shell")?.classList.contains("hidden")) {
       e.preventDefault();
       toggleZenMode();
+    } else if (e.key.toLowerCase() === "t" && !document.getElementById("app-shell")?.classList.contains("hidden")) {
+      e.preventDefault();
+      applyTheme(isDarkTheme() ? "light" : "dark", true);
     }
   });
 }
@@ -1924,6 +2020,7 @@ function initDashboard() {
   if (initialized) return;
   initialized = true;
 
+  applyTheme(currentTheme, false);
   const s = getSettings();
   selectedLot = s.defaultLot || 0.01;
 
@@ -1934,6 +2031,9 @@ function initDashboard() {
     btn.addEventListener("click", () => selectActiveSymbol(btn.getAttribute("data-sym")));
   });
 
+  document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
+    applyTheme(isDarkTheme() ? "light" : "dark", true);
+  });
   document.getElementById("btn-zen-mode")?.addEventListener("click", () => toggleZenMode());
   setupCommandPalette();
 
@@ -1994,4 +2094,7 @@ function initDashboard() {
   });
 }
 
-document.addEventListener("DOMContentLoaded", setupLogin);
+document.addEventListener("DOMContentLoaded", () => {
+  applyTheme(currentTheme, false);
+  setupLogin();
+});
