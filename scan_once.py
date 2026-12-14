@@ -37,7 +37,15 @@ from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
 from data.dashboard_export import refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_ai_scan, run_btc_sweep_scan, run_eurusd_scan, run_gbpusd_scan, run_gold_scan
+from strategies.scan_runner import (
+    consume_trade_event_flag,
+    reset_trade_event_flag,
+    run_ai_scan,
+    run_btc_sweep_scan,
+    run_eurusd_scan,
+    run_gbpusd_scan,
+    run_gold_scan,
+)
 from strategies.weekly_report import (
     generate_live_daily_stats,
     generate_live_weekly_stats,
@@ -189,6 +197,34 @@ def send_weekly_report_if_needed(
     return sent
 
 
+_PAGES_DEPLOY_INTERVAL_MIN = 15
+
+
+def _should_deploy_dashboard(
+    state: dict,
+    now: datetime,
+    has_trade_event: bool = False,
+    min_interval_min: int = _PAGES_DEPLOY_INTERVAL_MIN,
+) -> bool:
+    """Throttle routine GitHub Pages deploys (~4/hr max) while deploying immediately on trade events."""
+    now_utc = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    if has_trade_event:
+        state["last_pages_deploy_utc"] = now_utc.isoformat()
+        return True
+    last_iso = state.get("last_pages_deploy_utc")
+    if last_iso:
+        try:
+            last_dt = datetime.fromisoformat(str(last_iso))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            if (now_utc - last_dt).total_seconds() < (min_interval_min - 0.5) * 60.0:
+                return False
+        except Exception:
+            pass
+    state["last_pages_deploy_utc"] = now_utc.isoformat()
+    return True
+
+
 def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     """Smart Tehran-time handler for external 5-min cron triggers. Returns should_deploy."""
     now = now or datetime.now(TIMEZONE)
@@ -215,6 +251,7 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
             return False
 
     # 3. Scan active engines (wakeup message disabled)
+    reset_trade_event_flag()
     if ENABLE_EURUSD_SIGNALS:
         run_eurusd_scan(bot, is_manual=False, send_wakeup_msg=False, state=state, now=now)
     if ENABLE_GBPUSD_SIGNALS:
@@ -233,7 +270,15 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
     if ENABLE_GOLD_SIGNALS:
         gold_state = state if not is_fx_only else load_state()
         run_gold_scan(bot, is_manual=False, send_wakeup_msg=False, state=gold_state, now=now)
-    return True
+
+    has_trade_event = consume_trade_event_flag()
+    should_deploy = _should_deploy_dashboard(state, now, has_trade_event=has_trade_event)
+    if should_deploy:
+        if state_path:
+            save_state(state, state_path)
+        else:
+            save_state(state)
+    return should_deploy
 
 
 def main():

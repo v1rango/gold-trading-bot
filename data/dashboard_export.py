@@ -650,7 +650,7 @@ def _attach_indices_to_payload(history: Dict[str, Any], payload: Dict[str, Any])
             elif snap.get("btcusd_market"):
                 history["btcusd_market"] = snap["btcusd_market"]
 
-    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals", "ai_signals"):
+    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals", "ai_signals", "ai_status"):
         if history.get(key):
             payload[key] = history[key]
 

@@ -88,6 +88,7 @@ from strategies.ai_price_action import (
     call_gemini_batch,
     should_analyze,
     validate_decisions,
+    validate_decisions_with_reasons,
 )
 from strategies.btc_sweep_engine import BTC_SWEEP_STRATEGY_NAME, scan_btc_sweep_engine
 from data.dashboard_export import (
@@ -97,10 +98,33 @@ from data.dashboard_export import (
     export_dashboard_snapshot,
     get_economic_calendar,
 )
-from data.mongo_store import is_mongo_enabled, mongo_load_collection, mongo_save_collection
+from data.mongo_store import (
+    is_mongo_enabled,
+    mongo_load_collection,
+    mongo_save_collection,
+    mongo_update_market_snapshot,
+)
 
 logger = logging.getLogger("scanner")
 _STATE_LOCK = threading.Lock()
+_TRADE_EVENT_THIS_RUN = False
+
+
+def reset_trade_event_flag() -> None:
+    global _TRADE_EVENT_THIS_RUN
+    _TRADE_EVENT_THIS_RUN = False
+
+
+def mark_trade_event_flag() -> None:
+    global _TRADE_EVENT_THIS_RUN
+    _TRADE_EVENT_THIS_RUN = True
+
+
+def consume_trade_event_flag() -> bool:
+    global _TRADE_EVENT_THIS_RUN
+    val = _TRADE_EVENT_THIS_RUN
+    _TRADE_EVENT_THIS_RUN = False
+    return val
 
 
 def run_gold_scan(
@@ -199,6 +223,9 @@ def run_gold_scan(
             ) or []
         except Exception as e:
             logger.warning(f"Dashboard export warning (non-fatal): {e}")
+
+    if emitted_signals or lifecycle_events:
+        mark_trade_event_flag()
 
     for ev in lifecycle_events:
         try:
@@ -374,6 +401,9 @@ def run_eurusd_scan(
             ) or []
         except Exception as e:
             logger.warning(f"EUR/USD dashboard export warning (non-fatal): {e}")
+
+    if emitted_signals or lifecycle_events:
+        mark_trade_event_flag()
 
     for ev in lifecycle_events:
         try:
@@ -557,6 +587,9 @@ def run_gbpusd_scan(
         except Exception as e:
             logger.warning(f"GBP/USD dashboard export warning (non-fatal): {e}")
 
+    if emitted_signals or lifecycle_events:
+        mark_trade_event_flag()
+
     for ev in lifecycle_events:
         try:
             bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
@@ -593,6 +626,36 @@ def _save_ai_history(records: list) -> None:
     _save_collection_with_mongo(AI_HISTORY_FILE, "ai_signals", records)
 
 
+def _sync_ai_status(
+    state: dict,
+    status: str,
+    now_utc: datetime,
+    detail: str = "",
+    summary: Optional[dict] = None,
+) -> None:
+    ts_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["last_status"] = status
+    state["last_status_utc"] = ts_iso
+    if detail:
+        state["last_status_detail"] = detail[:240]
+    if summary is not None:
+        state["last_batch_summary"] = summary
+    if is_mongo_enabled():
+        try:
+            mongo_update_market_snapshot(
+                "ai_status",
+                {
+                    "status": status,
+                    "updated_at_utc": ts_iso,
+                    "model": AI_MODEL,
+                    "detail": (detail or state.get("last_status_detail") or "")[:240],
+                    "last_batch_summary": summary if summary is not None else state.get("last_batch_summary", {}),
+                },
+            )
+        except Exception as e:
+            logger.warning(f"AI status Mongo sync warning: {e}")
+
+
 def run_ai_scan(
     bot: TelegramBot,
     is_manual: bool = False,
@@ -605,14 +668,22 @@ def run_ai_scan(
     last analyzed bar and still fresh (<=20 min old). Stale bars are marked
     done and skipped — a delayed GitHub wake never chases an old setup.
     """
-    if not ENABLE_AI_SIGNALS or not GEMINI_API_KEY:
-        logger.info("AI engine disabled (flag off or GEMINI_API_KEY unset); skipping.")
-        return
     now_utc = (
         now.astimezone(timezone.utc)
         if (now is not None and now.tzinfo is not None)
         else (now.replace(tzinfo=timezone.utc) if now is not None else datetime.now(timezone.utc))
     )
+    if not ENABLE_AI_SIGNALS or not GEMINI_API_KEY:
+        reason_code = "disabled_flag_off" if not ENABLE_AI_SIGNALS else "disabled_no_key"
+        logger.info(f"AI engine disabled ({reason_code}); skipping.")
+        try:
+            with _STATE_LOCK:
+                st = load_state(AI_STATE_FILE)
+                _sync_ai_status(st, reason_code, now_utc, detail="GEMINI_API_KEY unset or ENABLE_AI_SIGNALS=false")
+                save_state(st, AI_STATE_FILE)
+        except Exception:
+            pass
+        return
     try:
         news_items = get_economic_calendar()
     except Exception:
@@ -757,12 +828,29 @@ def run_ai_scan(
     try:
         payload = call_gemini_batch(snapshots, GEMINI_API_KEY, model=AI_MODEL, thinking_level=AI_THINKING_LEVEL)
     except Exception as exc:
-        logger.warning(f"AI Gemini call failed: {exc}")
+        err_txt = str(exc)[:220]
+        logger.warning(f"AI Gemini call failed: {err_txt}")
+        should_alert_err = False
+        today_key = now_utc.strftime("%Y-%m-%d")
         with _STATE_LOCK:
             st = load_state(AI_STATE_FILE)
             st.setdefault("ai_attempts", {})
             st["ai_attempts"][batch_key] = int(st["ai_attempts"].get(batch_key, 0)) + 1
+            _sync_ai_status(st, "api_error", now_utc, detail=err_txt)
+            if st.get("last_error_alert_date") != today_key:
+                st["last_error_alert_date"] = today_key
+                should_alert_err = True
             save_state(st, AI_STATE_FILE)
+        if should_alert_err:
+            try:
+                bot.send_message(
+                    f"⚠️ خطای موقت موتور تستی جمینای ({AI_MODEL}):\n`{err_txt}`",
+                    reply_markup=bot.get_main_keyboard(),
+                )
+            except Exception:
+                pass
+        if lifecycle_events:
+            mark_trade_event_flag()
         for ev in lifecycle_events:
             try:
                 bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
@@ -780,7 +868,7 @@ def run_ai_scan(
         }
         for key, ctx in analyzable.items()
     }
-    accepted = validate_decisions(payload, vctx)
+    accepted, batch_summary = validate_decisions_with_reasons(payload, vctx)
 
     with _STATE_LOCK:
         state = load_state(AI_STATE_FILE)
@@ -793,6 +881,7 @@ def run_ai_scan(
             state["last_ai_bar"][key] = str(ctx["bar_close_ts"])
         history = _load_ai_history()
         open_labels = {r.get("symbol") for r in history if r.get("auto_outcome", "OPEN") == "OPEN"}
+        sent_ai = False
         for dec in accepted:
             key, label = dec["symbol_key"], dec["symbol"]
             if label in open_labels:
@@ -842,16 +931,20 @@ def run_ai_scan(
                 state["last_ai_dir"][f"{key}:{dec['direction']}"] = now_utc.isoformat()
                 history.insert(0, rec)
                 open_labels.add(label)
+                sent_ai = True
                 logger.info(f"AI signal sent: #{next_num} {label} {dec['direction']} conf={dec['confidence']}")
+        _sync_ai_status(state, "ok", now_utc, detail=f"batch={batch_key} accepted={len(accepted)}", summary=batch_summary)
         save_state(state, AI_STATE_FILE)
         _save_ai_history(history)
 
+    if sent_ai or lifecycle_events:
+        mark_trade_event_flag()
     for ev in lifecycle_events:
         try:
             bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
         except Exception as e:
             logger.warning(f"AI lifecycle alert warning: {e}")
-    logger.info(f"AI scan done: batch={batch_key} analyzed={list(analyzable.keys())} accepted={len(accepted)}")
+    logger.info(f"AI scan done: batch={batch_key} analyzed={list(analyzable.keys())} accepted={len(accepted)} summary={batch_summary}")
 
 
 # ── Coded BTC/USD 1H sweep engine (Stage-2 BTC search winner, RR 1:3) ────────
@@ -1017,6 +1110,9 @@ def run_btc_sweep_scan(
             )
         except Exception as e:
             logger.warning(f"BTCUSD dashboard export warning (non-fatal): {e}")
+
+    if sent_any or lifecycle_events:
+        mark_trade_event_flag()
 
     for ev in lifecycle_events:
         try:

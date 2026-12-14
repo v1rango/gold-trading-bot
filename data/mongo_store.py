@@ -300,6 +300,7 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
             "market": meta.get("market", {}) if isinstance(meta.get("market"), dict) else {},
             "gbpusd_market": meta.get("gbpusd_market", {}) if isinstance(meta.get("gbpusd_market"), dict) else {},
             "btcusd_market": meta.get("btcusd_market", {}) if isinstance(meta.get("btcusd_market"), dict) else {},
+            "ai_status": meta.get("ai_status", {}) if isinstance(meta.get("ai_status"), dict) else {},
         }
     except Exception as e:
         logger.warning(f"MongoDB load_history failed: {_mask_mongo_err(e)}")

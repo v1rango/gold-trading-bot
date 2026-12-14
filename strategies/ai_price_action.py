@@ -195,7 +195,7 @@ def call_gemini_batch(
         "contents": [{"parts": [{"text": build_prompt(snapshots)}]}],
         "generationConfig": {
             "temperature": 0.2,
-            "maxOutputTokens": 1500,
+            "maxOutputTokens": 2500,
             "responseMimeType": "application/json",
             "responseSchema": _decision_schema(list(snapshots.keys())),
             "thinkingConfig": {"thinkingLevel": thinking_level},
@@ -211,67 +211,91 @@ def call_gemini_batch(
         raise RuntimeError(f"Gemini HTTP {resp.status_code}: {resp.text[:300]}")
     data = resp.json()
     try:
-        parts = data["candidates"][0]["content"]["parts"]
-        text = "".join(p.get("text", "") for p in parts)
+        cand = data["candidates"][0]
+        parts = cand["content"]["parts"]
+        # Gemini thinking models can emit thought=True parts before the JSON answer.
+        non_thought = [p.get("text", "") for p in parts if not p.get("thought")]
+        text = "".join(non_thought if non_thought else [p.get("text", "") for p in parts]).strip()
+        if text.startswith("```"):
+            text = text.strip("`").lstrip()
+            if text.lower().startswith("json"):
+                text = text[4:].lstrip()
         parsed = json.loads(text)
     except Exception as exc:
-        raise RuntimeError(f"Gemini response parse failed: {exc}") from exc
+        fin = (data.get("candidates") or [{}])[0].get("finishReason", "?")
+        raise RuntimeError(f"Gemini response parse failed (finish={fin}): {exc}") from exc
     if not isinstance(parsed, dict) or not isinstance(parsed.get("symbols"), dict):
         raise RuntimeError("Gemini response missing 'symbols' object")
     return parsed
 
 
-def validate_decisions(payload: dict, contexts: dict) -> list:
+def validate_decisions_with_reasons(payload: dict, contexts: dict) -> tuple[list, dict]:
     """
-    Apply deterministic guardrails to raw AI decisions.
-    contexts: {KEY: {"live_price": float, "atr30": float (price units), "min_confidence": int}}
-    Returns accepted decision records (price levels rounded to symbol decimals).
+    Apply deterministic guardrails to raw AI decisions and return `(accepted, summary_by_symbol)`.
     """
     accepted: list = []
+    summary: dict = {}
     symbols = payload.get("symbols") or {}
     for key, ctx in contexts.items():
         spec = AI_SYMBOL_SPECS.get(key)
         dec = symbols.get(key)
         if spec is None or not isinstance(dec, dict):
+            summary[key] = "missing_decision"
             continue
         action = str(dec.get("action", "NONE")).upper()
-        if action not in ("BUY", "SELL"):
-            continue
         try:
             confidence = int(round(float(dec.get("confidence", 0))))
+        except (TypeError, ValueError):
+            confidence = 0
+        raw_reason = str(dec.get("reason", ""))[:60]
+
+        if action not in ("BUY", "SELL"):
+            summary[key] = f"NONE(conf={confidence}): {raw_reason}"
+            continue
+        try:
             entry = float(dec["entry"])
             sl = float(dec["stop_loss"])
             tp = float(dec["take_profit"])
         except (TypeError, ValueError, KeyError):
+            summary[key] = f"{action}_invalid_numbers"
             continue
         if confidence < int(ctx.get("min_confidence", AI_MIN_CONFIDENCE)):
+            summary[key] = f"{action}_rejected(conf={confidence}<{int(ctx.get('min_confidence', AI_MIN_CONFIDENCE))})"
             continue
         live = float(ctx["live_price"])
         atr30 = float(ctx.get("atr30") or 0.0)
         tol = atr30 if atr30 > 0 else abs(entry - sl)
         if tol <= 0 or abs(entry - live) > tol:
+            summary[key] = f"{action}_rejected(entry_drift)"
             continue  # stale/fantasy entry zone: only immediate market setups in this test
         unit = spec["unit"]
         risk_units = abs(entry - sl) / unit
         reward_units = abs(tp - entry) / unit
         if not (spec["min_sl_units"] <= risk_units <= spec["max_sl_units"]):
+            summary[key] = f"{action}_rejected(sl={risk_units:.1f} outside [{spec['min_sl_units']},{spec['max_sl_units']}])"
             continue
         if action == "BUY" and not (sl < entry < tp):
+            summary[key] = f"{action}_rejected(sl_tp_order)"
             continue
         if action == "SELL" and not (tp < entry < sl):
+            summary[key] = f"{action}_rejected(sl_tp_order)"
             continue
         rr = reward_units / risk_units if risk_units > 0 else 0.0
         if rr < 1.3:
+            summary[key] = f"{action}_rejected(rr={rr:.2f}<1.3)"
             continue
         # Never let the model target through a major daily swing level.
         tol = 0.25 * atr30 if atr30 > 0 else 0.0
         support_below = ctx.get("support_below")
         resistance_above = ctx.get("resistance_above")
         if action == "SELL" and support_below is not None and tp < float(support_below) - tol:
+            summary[key] = f"{action}_rejected(tp_through_support@{support_below})"
             continue
         if action == "BUY" and resistance_above is not None and tp > float(resistance_above) + tol:
+            summary[key] = f"{action}_rejected(tp_through_resistance@{resistance_above})"
             continue
         decimals = spec["decimals"]
+        summary[key] = f"{action}_ACCEPTED(conf={confidence},RR={rr:.2f})"
         accepted.append({
             "symbol_key": key,
             "symbol": spec["label"],
@@ -286,6 +310,16 @@ def validate_decisions(payload: dict, contexts: dict) -> list:
             "risk_units": round(risk_units, 2),
             "unit": unit,
         })
+    return accepted, summary
+
+
+def validate_decisions(payload: dict, contexts: dict) -> list:
+    """
+    Apply deterministic guardrails to raw AI decisions.
+    contexts: {KEY: {"live_price": float, "atr30": float (price units), "min_confidence": int}}
+    Returns accepted decision records (price levels rounded to symbol decimals).
+    """
+    accepted, _ = validate_decisions_with_reasons(payload, contexts)
     return accepted
 
 

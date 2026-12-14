@@ -2667,3 +2667,43 @@ def test_btc_and_ai_mongo_persistence_and_dashboard_merge(monkeypatch, tmp_path)
     assert written["btcusd_market"]["price"] == 48500.0
     assert [s["id"] for s in written["btcusd_signals"]] == ["btc_new", "btc_old"]
     assert written["btcusd_signals"][0]["symbol"] == "BTCUSD"
+
+
+def test_ai_thought_parts_ignored_and_pages_deploy_throttled(monkeypatch):
+    from strategies import ai_price_action as ai
+
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"thought": True, "text": "Let me analyze the chart carefully..."},
+                            {"text": '{"symbols":{"EURUSD":{"action":"NONE","confidence":40,"entry":1.08,"stop_loss":1.08,"take_profit":1.08,"reason":"رنج"}}}'},
+                        ]
+                    }
+                }]
+            }
+
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **kw: _FakeResp())
+    parsed = ai.call_gemini_batch({"EURUSD": {"symbol": "EUR/USD"}}, api_key="k", model="gemini-3.1-flash-lite")
+    assert parsed["symbols"]["EURUSD"]["action"] == "NONE"
+
+    accepted, summary = ai.validate_decisions_with_reasons(
+        parsed,
+        {"EURUSD": {"live_price": 1.08, "atr30": 0.001, "min_confidence": 60}},
+    )
+    assert accepted == []
+    assert "NONE(conf=40)" in summary["EURUSD"]
+
+    state = {}
+    t0 = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+    assert scan_once._should_deploy_dashboard(state, t0, has_trade_event=False) is True
+    assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=5), has_trade_event=False) is False
+    assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=10), has_trade_event=False) is False
+    # Immediate deploy when a signal or TP/SL/BE event occurs
+    assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=10), has_trade_event=True) is True
+    # Next quiet scan 5m later is throttled, 15m later deploys
+    assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=15), has_trade_event=False) is False
+    assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=25), has_trade_event=False) is True
