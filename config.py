@@ -115,12 +115,17 @@ GBPUSD_NEWS_BEFORE_MIN     = 15
 GBPUSD_NEWS_AFTER_MIN      = 15
 GBPUSD_STATE_FILE          = "state_gbpusd.json"
 
-# ===== AI Price-Action test engine (Gemini, 2-week forward test) =====
-# Enabled automatically when GEMINI_API_KEY is present; set ENABLE_AI_SIGNALS=false to disable.
+# ===== AI Price-Action test engine (Cloudflare Workers AI / Gemini fallback) =====
+# Auto-selects Cloudflare when CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID are set (unless AI_PROVIDER=gemini).
 ENABLE_AI_SIGNALS = os.getenv("ENABLE_AI_SIGNALS", "true").strip().lower() in ("1", "true", "yes", "on")
+AI_PROVIDER = os.getenv("AI_PROVIDER", "").strip().lower()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 AI_MODEL = os.getenv("AI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
 AI_THINKING_LEVEL = os.getenv("AI_THINKING_LEVEL", "low").strip().lower() or "low"
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_AI_MODEL = os.getenv("CLOUDFLARE_AI_MODEL", "@cf/qwen/qwen3.8-27b").strip() or "@cf/qwen/qwen3.8-27b"
+CLOUDFLARE_REASONING_EFFORT = os.getenv("CLOUDFLARE_REASONING_EFFORT", "low").strip().lower() or "low"
 AI_MIN_CONFIDENCE = 60            # drop AI decisions below this confidence (0-100)
 AI_STATE_FILE = "state_ai.json"
 AI_HISTORY_FILE = "ai_history.json"

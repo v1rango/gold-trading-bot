@@ -20,13 +20,20 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
 import pandas as pd
 import requests
 
-from config import AI_MIN_CONFIDENCE, AI_MODEL, AI_THINKING_LEVEL
+from config import (
+    AI_MIN_CONFIDENCE,
+    AI_MODEL,
+    AI_THINKING_LEVEL,
+    CLOUDFLARE_AI_MODEL,
+    CLOUDFLARE_REASONING_EFFORT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +47,7 @@ AI_SYMBOL_SPECS = {
 }
 
 _GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+_CF_CHAT_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions"
 
 
 def _last_indicators(df: pd.DataFrame) -> dict:
@@ -181,6 +189,26 @@ def build_prompt(snapshots: dict) -> str:
     return _PROMPT_HEADER + "\nDATA (JSON):\n" + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def _extract_json_object(raw_text: str) -> dict:
+    """Strip <think> blocks / markdown code fences and parse JSON object cleanly."""
+    cleaned = re.sub(r"<think>.*?</think>", "", str(raw_text or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`").lstrip()
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:].lstrip()
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        parsed = json.loads(cleaned[start:end + 1])
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("symbols"), dict):
+        raise RuntimeError("AI response missing 'symbols' object")
+    return parsed
+
+
 def call_gemini_batch(
     snapshots: dict,
     api_key: str,
@@ -216,17 +244,75 @@ def call_gemini_batch(
         # Gemini thinking models can emit thought=True parts before the JSON answer.
         non_thought = [p.get("text", "") for p in parts if not p.get("thought")]
         text = "".join(non_thought if non_thought else [p.get("text", "") for p in parts]).strip()
-        if text.startswith("```"):
-            text = text.strip("`").lstrip()
-            if text.lower().startswith("json"):
-                text = text[4:].lstrip()
-        parsed = json.loads(text)
+        return _extract_json_object(text)
     except Exception as exc:
         fin = (data.get("candidates") or [{}])[0].get("finishReason", "?")
         raise RuntimeError(f"Gemini response parse failed (finish={fin}): {exc}") from exc
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("symbols"), dict):
-        raise RuntimeError("Gemini response missing 'symbols' object")
-    return parsed
+
+
+def call_cloudflare_batch(
+    snapshots: dict,
+    api_token: str,
+    account_id: str,
+    model: str = CLOUDFLARE_AI_MODEL,
+    reasoning_effort: str = CLOUDFLARE_REASONING_EFFORT,
+    timeout: int = 90,
+) -> dict:
+    """One structured-output Cloudflare Workers AI OpenAI-compatible chat batch call."""
+    if not snapshots:
+        return {"symbols": {}}
+
+    symbol_keys = list(snapshots.keys())
+    user_payload = (
+        "DATA (JSON):\n"
+        + json.dumps(snapshots, ensure_ascii=False, separators=(",", ":"))
+        + f"\nReturn strict JSON object with key 'symbols' containing keys: {symbol_keys}."
+    )
+    base_body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _PROMPT_HEADER},
+            {"role": "user", "content": user_payload},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 2500,
+        "reasoning_effort": reasoning_effort,
+    }
+    url = _CF_CHAT_URL.format(account_id=account_id)
+    headers = {"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"}
+
+    body_schema = {
+        **base_body,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "trade_decisions",
+                "strict": True,
+                "schema": _decision_schema(symbol_keys),
+            },
+        },
+    }
+    resp = requests.post(url, json=body_schema, headers=headers, timeout=timeout)
+    if resp.status_code == 400:
+        # Fallback if model rejects strict json_schema format
+        body_json = {**base_body, "response_format": {"type": "json_object"}}
+        resp = requests.post(url, json=body_json, headers=headers, timeout=timeout)
+
+    if resp.status_code != 200:
+        raise RuntimeError(f"Cloudflare AI HTTP {resp.status_code}: {resp.text[:300]}")
+
+    data = resp.json()
+    try:
+        if isinstance(data.get("choices"), list) and data["choices"]:
+            msg = data["choices"][0].get("message") or {}
+            text = str(msg.get("content") or "")
+        elif isinstance(data.get("result"), dict):
+            text = str(data["result"].get("response") or data["result"].get("content") or "")
+        else:
+            raise ValueError("Missing choices/result in Cloudflare response")
+        return _extract_json_object(text)
+    except Exception as exc:
+        raise RuntimeError(f"Cloudflare AI response parse failed: {exc}") from exc
 
 
 def validate_decisions_with_reasons(payload: dict, contexts: dict) -> tuple[list, dict]:

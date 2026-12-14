@@ -74,8 +74,11 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          # Free-tier volume: Flash-Lite 500 RPD vs Hydrogen 20 RPD (AI Studio rate-limit page).
-          # Switch back to gemini-4-hydrogen here once billing is linked / a reduced schedule is chosen.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_AI_MODEL: "@cf/qwen/qwen3.8-27b"
+          CLOUDFLARE_REASONING_EFFORT: low
+          # Gemini fallback model (used automatically if Cloudflare is unset or hits daily 10k neuron limit)
           AI_MODEL: gemini-3.1-flash-lite
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then

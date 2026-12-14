@@ -405,8 +405,15 @@ def format_ai_signal(rec: dict, market_price: dict) -> str:
     )
     dir_text = "BUY | خرید" if is_buy else "SELL | فروش"
     reason = _clean_md_text(rec.get("reason", ""))
+    ai_prov = str(rec.get("ai_provider") or "").lower()
+    ai_model = _clean_md_text(rec.get("ai_model") or "")
+    header = (
+        f"🧪 تحلیل تستی کلادفلر ({ai_model or 'Workers AI'})"
+        if ai_prov == "cloudflare"
+        else "🧪 تحلیل تستی گوگل (AI Price Action)"
+    )
     return (
-        "🧪 تحلیل تستی گوگل (AI Price Action)\n"
+        f"{header}\n"
         f"{_DIVIDER}\n"
         f"💱 نماد: {sym} | سیگنال #{rec.get('signal_num')}\n"
         f"{'📈' if is_buy else '📉'} جهت: {dir_text}\n"

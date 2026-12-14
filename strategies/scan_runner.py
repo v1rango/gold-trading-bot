@@ -13,10 +13,15 @@ from config import (
     AI_HISTORY_FILE,
     AI_MIN_CONFIDENCE,
     AI_MODEL,
+    AI_PROVIDER,
     AI_STATE_FILE,
     AI_THINKING_LEVEL,
     BTC_DECIMALS,
     BTC_MAX_SPREAD_USD,
+    CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_AI_MODEL,
+    CLOUDFLARE_API_TOKEN,
+    CLOUDFLARE_REASONING_EFFORT,
     ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
@@ -96,6 +101,7 @@ from bot.formatter import (
 from strategies.ai_price_action import (
     AI_STRATEGY_NAME,
     build_snapshot,
+    call_cloudflare_batch,
     call_gemini_batch,
     should_analyze,
     validate_decisions,
@@ -649,8 +655,14 @@ def _sync_ai_status(
     now_utc: datetime,
     detail: str = "",
     summary: Optional[dict] = None,
+    model: Optional[str] = None,
 ) -> None:
     ts_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    active_model = model or (
+        CLOUDFLARE_AI_MODEL
+        if ((AI_PROVIDER == "cloudflare") or (not AI_PROVIDER and CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID))
+        else AI_MODEL
+    )
     state["last_status"] = status
     state["last_status_utc"] = ts_iso
     if detail:
@@ -664,7 +676,7 @@ def _sync_ai_status(
                 {
                     "status": status,
                     "updated_at_utc": ts_iso,
-                    "model": AI_MODEL,
+                    "model": active_model,
                     "detail": (detail or state.get("last_status_detail") or "")[:240],
                     "last_batch_summary": summary if summary is not None else state.get("last_batch_summary", {}),
                 },
@@ -679,24 +691,25 @@ def run_ai_scan(
     target_chat_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> None:
-    """Batch Gemini Price-Action analysis on each newly closed 30M bar (EUR/GBP/BTC).
-
-    Trigger/dedup: only when a symbol's last CLOSED 30M bar is new since the
-    last analyzed bar and still fresh (<=20 min old). Stale bars are marked
-    done and skipped — a delayed GitHub wake never chases an old setup.
-    """
+    """Batch AI Price-Action analysis on each newly closed 30M bar (Cloudflare Workers AI / Gemini fallback)."""
     now_utc = (
         now.astimezone(timezone.utc)
         if (now is not None and now.tzinfo is not None)
         else (now.replace(tzinfo=timezone.utc) if now is not None else datetime.now(timezone.utc))
     )
-    if not ENABLE_AI_SIGNALS or not GEMINI_API_KEY:
+    has_cf = bool(CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID)
+    has_gem = bool(GEMINI_API_KEY)
+    prefer_cf = (AI_PROVIDER == "cloudflare") or (not AI_PROVIDER and has_cf)
+    if AI_PROVIDER == "gemini" and has_gem:
+        prefer_cf = False
+
+    if not ENABLE_AI_SIGNALS or (not has_cf and not has_gem):
         reason_code = "disabled_flag_off" if not ENABLE_AI_SIGNALS else "disabled_no_key"
         logger.info(f"AI engine disabled ({reason_code}); skipping.")
         try:
             with _STATE_LOCK:
                 st = load_state(AI_STATE_FILE)
-                _sync_ai_status(st, reason_code, now_utc, detail="GEMINI_API_KEY unset or ENABLE_AI_SIGNALS=false")
+                _sync_ai_status(st, reason_code, now_utc, detail="AI credentials unset or ENABLE_AI_SIGNALS=false")
                 save_state(st, AI_STATE_FILE)
         except Exception:
             pass
@@ -841,19 +854,39 @@ def run_ai_scan(
                 key, ctx["df30"], ctx["df1h"], ctx["price"], _upcoming(), now_utc=now_utc, df_daily=df_daily
             )
 
-    # --- Gemini call OUTSIDE the lock (slow network) ---
+    # --- AI provider call OUTSIDE the lock (slow network) ---
+    active_provider = "cloudflare" if (prefer_cf and has_cf) else "gemini"
+    active_model = CLOUDFLARE_AI_MODEL if active_provider == "cloudflare" else AI_MODEL
     try:
-        payload = call_gemini_batch(snapshots, GEMINI_API_KEY, model=AI_MODEL, thinking_level=AI_THINKING_LEVEL)
+        try:
+            if active_provider == "cloudflare":
+                payload = call_cloudflare_batch(
+                    snapshots,
+                    CLOUDFLARE_API_TOKEN,
+                    CLOUDFLARE_ACCOUNT_ID,
+                    model=CLOUDFLARE_AI_MODEL,
+                    reasoning_effort=CLOUDFLARE_REASONING_EFFORT,
+                )
+            else:
+                payload = call_gemini_batch(snapshots, GEMINI_API_KEY, model=AI_MODEL, thinking_level=AI_THINKING_LEVEL)
+        except Exception as primary_exc:
+            if active_provider == "cloudflare" and has_gem:
+                logger.warning(f"Cloudflare AI failed ({str(primary_exc)[:160]}); falling back to Gemini ({AI_MODEL}).")
+                active_provider = "gemini"
+                active_model = AI_MODEL
+                payload = call_gemini_batch(snapshots, GEMINI_API_KEY, model=AI_MODEL, thinking_level=AI_THINKING_LEVEL)
+            else:
+                raise
     except Exception as exc:
         err_txt = str(exc)[:220]
-        logger.warning(f"AI Gemini call failed: {err_txt}")
+        logger.warning(f"AI ({active_provider}) call failed: {err_txt}")
         should_alert_err = False
         today_key = now_utc.strftime("%Y-%m-%d")
         with _STATE_LOCK:
             st = load_state(AI_STATE_FILE)
             st.setdefault("ai_attempts", {})
             st["ai_attempts"][batch_key] = int(st["ai_attempts"].get(batch_key, 0)) + 1
-            _sync_ai_status(st, "api_error", now_utc, detail=err_txt)
+            _sync_ai_status(st, "api_error", now_utc, detail=err_txt, model=active_model)
             if st.get("last_error_alert_date") != today_key:
                 st["last_error_alert_date"] = today_key
                 should_alert_err = True
@@ -861,7 +894,7 @@ def run_ai_scan(
         if should_alert_err:
             try:
                 bot.send_message(
-                    f"⚠️ خطای موقت موتور تستی جمینای ({AI_MODEL}):\n`{err_txt}`",
+                    f"⚠️ خطای موقت موتور تستی AI ({active_model}):\n`{err_txt}`",
                     reply_markup=bot.get_main_keyboard(),
                 )
             except Exception:
@@ -940,7 +973,8 @@ def run_ai_scan(
                 "spread_pips": round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])) / dec["unit"], 2),
                 "commission_pips": 0.6 if dec["decimals"] >= 4 else 10.0,
                 "ai_only": True,
-                "ai_model": AI_MODEL,
+                "ai_provider": active_provider,
+                "ai_model": active_model,
             }
             msg = format_ai_signal({**rec, "unit": dec["unit"], "confidence": dec["confidence"]}, price)
             if bot.send_message(msg, reply_markup=bot.get_main_keyboard(), chat_id=target_chat_id if is_manual else None):
@@ -949,8 +983,15 @@ def run_ai_scan(
                 history.insert(0, rec)
                 open_labels.add(label)
                 sent_ai = True
-                logger.info(f"AI signal sent: #{next_num} {label} {dec['direction']} conf={dec['confidence']}")
-        _sync_ai_status(state, "ok", now_utc, detail=f"batch={batch_key} accepted={len(accepted)}", summary=batch_summary)
+                logger.info(f"AI signal sent ({active_provider}): #{next_num} {label} {dec['direction']} conf={dec['confidence']}")
+        _sync_ai_status(
+            state,
+            "ok",
+            now_utc,
+            detail=f"[{active_provider}] batch={batch_key} accepted={len(accepted)}",
+            summary=batch_summary,
+            model=active_model,
+        )
         save_state(state, AI_STATE_FILE)
         _save_ai_history(history)
 

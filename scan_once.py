@@ -22,6 +22,8 @@ logging.basicConfig(
 logger = logging.getLogger("scanner")
 
 from config import (
+    CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN,
     ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
@@ -155,7 +157,7 @@ def _build_extra_report_sections(
         except Exception as e:
             logger.warning(f"XAU/USD report stats error: {e}")
 
-    if (ENABLE_AI_SIGNALS and GEMINI_API_KEY) or ai_sigs:
+    if (ENABLE_AI_SIGNALS and (GEMINI_API_KEY or (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID))) or ai_sigs:
         try:
             eval_map = {"EUR/USD": eur_df5m, "GBP/USD": gbp_df5m, "BTC/USD": btc_df5m, "BTCUSD": btc_df5m}
             ai_stats = generate_live_ai_stats(

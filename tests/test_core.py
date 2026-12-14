@@ -3080,3 +3080,104 @@ def test_gold_weekly_report_excludes_expired_and_calculates_time_exit_lot_pnl():
     assert st["total"] == 2 and st["tp_count"] == 2 and st["sl_count"] == 0
     # x1: ($6.00 - $0.07) = $5.93; x3: ($2.00 - $0.07) = $1.93 => $7.86 at 0.01 lot ($100 * 0.01 = $1/$1 move)
     assert st["lot_breakdown"][0]["net_usd"] == pytest.approx(7.86, abs=0.01)
+
+
+def test_cloudflare_ai_batch_reasoning_and_gemini_fallback(monkeypatch, tmp_path):
+    from strategies import ai_price_action as ai
+    import strategies.scan_runner as scan_runner
+    from bot.formatter import format_ai_signal
+
+    calls = []
+
+    class _FakeCFResp:
+        def __init__(self, code, payload):
+            self.status_code = code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, json=None, headers=None, timeout=90):
+        calls.append((url, json, headers))
+        if len(calls) == 1:
+            # First attempt uses strict json_schema; simulate 400 fallback to json_object
+            return _FakeCFResp(400, {"errors": [{"message": "json_schema unsupported"}]})
+        return _FakeCFResp(
+            200,
+            {
+                "choices": [{
+                    "message": {
+                        "content": '<think>Analyzing structure...</think>\n```json\n{"symbols":{"EURUSD":{"action":"BUY","confidence":78,"entry":1.0850,"stop_loss":1.0835,"take_profit":1.0880,"reason":"تست کلادفلر"}}}\n```'
+                    }
+                }]
+            },
+        )
+
+    monkeypatch.setattr(ai.requests, "post", fake_post)
+    parsed = ai.call_cloudflare_batch(
+        {"EURUSD": {"symbol": "EUR/USD"}},
+        api_token="tok-cf",
+        account_id="acc-123",
+        model="@cf/qwen/qwen3.8-27b",
+        reasoning_effort="low",
+    )
+    assert parsed["symbols"]["EURUSD"]["action"] == "BUY"
+    assert len(calls) == 2
+    assert calls[0][0] == "https://api.cloudflare.com/client/v4/accounts/acc-123/ai/v1/chat/completions"
+    assert calls[0][1]["model"] == "@cf/qwen/qwen3.8-27b"
+    assert calls[0][1]["reasoning_effort"] == "low"
+    assert calls[0][1]["response_format"]["type"] == "json_schema"
+    assert calls[1][1]["response_format"]["type"] == "json_object"
+
+    msg_cf = format_ai_signal(
+        {
+            "symbol": "EUR/USD", "decimals": 5, "direction": "BUY",
+            "entry": 1.0850, "stop_loss": 1.0835, "take_profit": 1.0880,
+            "rr_ratio": 2.0, "confidence": 78, "reason": "تست", "signal_num": 1,
+            "unit": 0.0001, "ai_provider": "cloudflare", "ai_model": "@cf/qwen/qwen3.8-27b",
+        },
+        {"price": 1.0850},
+    )
+    assert msg_cf.startswith("🧪 تحلیل تستی کلادفلر (@cf/qwen/qwen3.8-27b)")
+
+    # Test scan_runner automatic fallback to Gemini if Cloudflare errors (e.g. 10k neurons exhausted)
+    now_utc = datetime(2026, 12, 14, 12, 5, tzinfo=timezone.utc)
+    open_30 = datetime(2026, 12, 14, 11, 30)
+    idx30 = pd.date_range(end=open_30 + timedelta(minutes=30), periods=70, freq="30min")
+    df30 = pd.DataFrame(
+        {"open": 1.084, "high": 1.086, "low": 1.083, "close": 1.085, "volume": 100.0},
+        index=idx30,
+    )
+    idx1h = pd.date_range(end=datetime(2026, 12, 14, 12, 0), periods=220, freq="1h")
+    df1h = pd.DataFrame(
+        {"open": 1.084, "high": 1.086, "low": 1.083, "close": 1.085, "volume": 100.0},
+        index=idx1h,
+    )
+    monkeypatch.setattr(scan_runner, "ENABLE_AI_SIGNALS", True)
+    monkeypatch.setattr(scan_runner, "AI_PROVIDER", "")
+    monkeypatch.setattr(scan_runner, "CLOUDFLARE_API_TOKEN", "tok-cf")
+    monkeypatch.setattr(scan_runner, "CLOUDFLARE_ACCOUNT_ID", "acc-123")
+    monkeypatch.setattr(scan_runner, "CLOUDFLARE_AI_MODEL", "@cf/qwen/qwen3.8-27b")
+    monkeypatch.setattr(scan_runner, "GEMINI_API_KEY", "gem-key")
+    monkeypatch.setattr(scan_runner, "AI_STATE_FILE", str(tmp_path / "state_ai.json"))
+    monkeypatch.setattr(scan_runner, "AI_HISTORY_FILE", str(tmp_path / "ai_history.json"))
+    monkeypatch.setattr(scan_runner, "is_mongo_enabled", lambda: False)
+    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
+    monkeypatch.setattr(scan_runner, "get_eurusd_30m", lambda: df30)
+    monkeypatch.setattr(scan_runner, "get_eurusd_1h", lambda limit=1500: df1h)
+    monkeypatch.setattr(scan_runner, "get_eurusd_price", lambda: {"price": 1.0850, "bid": 1.08499, "ask": 1.08501})
+    monkeypatch.setattr(scan_runner, "get_gbpusd_price", lambda: (_ for _ in ()).throw(RuntimeError("skip")))
+    monkeypatch.setattr(scan_runner, "get_btc_price", lambda: (_ for _ in ()).throw(RuntimeError("skip")))
+    monkeypatch.setattr(scan_runner, "call_cloudflare_batch", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("10k neurons exceeded")))
+    monkeypatch.setattr(
+        scan_runner,
+        "call_gemini_batch",
+        lambda *a, **kw: {"symbols": {"EURUSD": {"action": "NONE", "confidence": 20, "entry": 1.085, "stop_loss": 1.085, "take_profit": 1.085, "reason": "رنج"}}},
+    )
+
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    scan_runner.run_ai_scan(bot, is_manual=False, now=now_utc)
+    saved_state = json.loads((tmp_path / "state_ai.json").read_text(encoding="utf-8"))
+    assert "[gemini]" in saved_state["last_status_detail"]
