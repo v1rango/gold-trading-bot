@@ -2707,3 +2707,104 @@ def test_ai_thought_parts_ignored_and_pages_deploy_throttled(monkeypatch):
     # Next quiet scan 5m later is throttled, 15m later deploys
     assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=15), has_trade_event=False) is False
     assert scan_once._should_deploy_dashboard(state, t0 + timedelta(minutes=25), has_trade_event=False) is True
+
+
+def test_btc_and_ai_daily_weekly_report_sections(monkeypatch, tmp_path):
+    from data import dashboard_export
+    from strategies import weekly_report
+
+    hist_path = tmp_path / "dash_hist.json"
+    out_path = tmp_path / "dash_out.json"
+    state_path = tmp_path / "state_fx.json"
+    hist_path.write_text(
+        json.dumps(
+            {
+                "signals": [],
+                "gbpusd_signals": [],
+                "btcusd_signals": [
+                    {
+                        "id": "btc_win",
+                        "symbol": "BTCUSD",
+                        "decimals": 2,
+                        "signal_num": 1,
+                        "timestamp_utc": "2026-12-14T10:00:00Z",
+                        "direction": "BUY",
+                        "entry": 47000.0,
+                        "stop_loss": 46600.0,
+                        "take_profit": 48000.0,
+                        "rr_ratio": 2.5,
+                        "commission_pips": 10.0,
+                        "auto_outcome": "TP_HIT",
+                    }
+                ],
+                "ai_signals": [
+                    {
+                        "id": "ai_eur_win",
+                        "symbol": "EUR/USD",
+                        "decimals": 5,
+                        "signal_num": 1,
+                        "timestamp_utc": "2026-12-14T11:00:00Z",
+                        "direction": "BUY",
+                        "entry": 1.08000,
+                        "stop_loss": 1.07900,
+                        "take_profit": 1.08200,
+                        "rr_ratio": 2.0,
+                        "commission_pips": 0.6,
+                        "auto_outcome": "TP_HIT",
+                    },
+                    {
+                        "id": "ai_btc_loss",
+                        "symbol": "BTC/USD",
+                        "decimals": 2,
+                        "signal_num": 2,
+                        "timestamp_utc": "2026-12-14T12:00:00Z",
+                        "direction": "SELL",
+                        "entry": 47000.0,
+                        "stop_loss": 47300.0,
+                        "take_profit": 46400.0,
+                        "rr_ratio": 2.0,
+                        "commission_pips": 10.0,
+                        "auto_outcome": "SL_HIT",
+                    },
+                ],
+                "news": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_path)
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: False)
+    monkeypatch.setattr(scan_once, "ENABLE_EURUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_GOLD_SIGNALS", False)
+    monkeypatch.setattr(scan_once, "ENABLE_GBPUSD_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "ENABLE_AI_SIGNALS", True)
+    monkeypatch.setattr(scan_once, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(scan_once, "get_eurusd_price", lambda: {"price": 1.08100, "change_24h": 0.1, "source": "TEST"})
+    monkeypatch.setattr(scan_once, "get_eurusd_5m", lambda limit=1500: pd.DataFrame())
+    monkeypatch.setattr(scan_once, "get_gbpusd_5m", lambda limit=1500: pd.DataFrame())
+    monkeypatch.setattr(scan_once, "refresh_dashboard_from_cache", lambda price=None: False)
+
+    dec15_0005 = config.TIMEZONE.localize(datetime(2026, 12, 15, 0, 5))
+    btc_daily = weekly_report.generate_live_daily_stats(symbol="BTCUSD", now=dec15_0005)
+    assert btc_daily["tp_count"] == 1
+    assert btc_daily["lot_breakdown"][0]["net_usd"] == 9.90  # ($1000 - $10 comm) * 0.01
+
+    ai_daily = weekly_report.generate_live_ai_stats(now=dec15_0005)
+    assert ai_daily["tp_count"] == 1 and ai_daily["sl_count"] == 1
+    # EUR +19.4p * $0.10 = +$1.94 ; BTC -310 * $0.01 = -$3.10 => -$1.16
+    assert ai_daily["lot_breakdown"][0]["net_usd"] == pytest.approx(-1.16, abs=0.01)
+
+    sent = []
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    bot.send_message.side_effect = lambda msg, **kw: sent.append(msg) or True
+
+    scan_once.send_sleep_if_needed(bot, load_state(str(state_path)), now=dec15_0005, state_path=str(state_path))
+    scan_once.send_weekly_report_if_needed(bot, load_state(str(state_path)), now=dec15_0005, state_path=str(state_path), force=True)
+    assert len(sent) == 2
+    for report_msg in sent:
+        assert "سویپ نقدینگی BTC (BTCUSD)" in report_msg
+        assert "تحلیل تستی گوگل (AI Price Action)" in report_msg
+        assert "+$9.90" in report_msg

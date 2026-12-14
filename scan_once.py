@@ -22,20 +22,23 @@ logging.basicConfig(
 logger = logging.getLogger("scanner")
 
 from config import (
+    ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
     GBPUSD_STRATEGY_NAME,
+    GEMINI_API_KEY,
     START_HOUR,
     TIMEZONE,
     validate_telegram_config,
 )
+from data.btc import get_btc_candles
 from data.eurusd import get_eurusd_5m, get_eurusd_price
 from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
-from data.dashboard_export import refresh_dashboard_from_cache
+from data.dashboard_export import _load_history, refresh_dashboard_from_cache
 from strategies.multi_engine import load_state, save_state
 from strategies.scan_runner import (
     consume_trade_event_flag,
@@ -47,6 +50,7 @@ from strategies.scan_runner import (
     run_gold_scan,
 )
 from strategies.weekly_report import (
+    generate_live_ai_stats,
     generate_live_daily_stats,
     generate_live_weekly_stats,
     get_session_window_utc,
@@ -73,6 +77,79 @@ def should_send_wakeup(state: dict, now: Optional[datetime] = None) -> bool:
     return False
 
 
+def _build_extra_report_sections(
+    eur_df5m,
+    is_fx: bool,
+    now: Optional[datetime],
+    now_utc: datetime,
+    weekly: bool = False,
+) -> list[tuple[str, dict]]:
+    """Build GBP/USD, BTCUSD, and Gemini AI sections for daily/weekly Telegram reports."""
+    extra_sections: list[tuple[str, dict]] = []
+    gbp_df5m = None
+    if ENABLE_GBPUSD_SIGNALS:
+        try:
+            gbp_df5m = get_gbpusd_5m(limit=1500)
+        except Exception as e:
+            logger.warning(f"Could not fetch GBP/USD 5m bars for report refresh: {e}")
+        try:
+            gbp_stats = (
+                generate_live_weekly_stats(symbol="GBP/USD", df5m=gbp_df5m, now_utc=now_utc)
+                if weekly
+                else generate_live_daily_stats(symbol="GBP/USD", df5m=gbp_df5m, now=now)
+            )
+            extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_stats))
+        except Exception as e:
+            logger.warning(f"GBP/USD report stats error: {e}")
+
+    if not is_fx:
+        return extra_sections
+
+    try:
+        hist = _load_history()
+    except Exception:
+        hist = {}
+
+    btc_sigs = hist.get("btcusd_signals", []) or []
+    ai_sigs = hist.get("ai_signals", []) or []
+    has_open_btc = any(r.get("auto_outcome", "OPEN") == "OPEN" for r in btc_sigs)
+    has_open_ai_btc = any(
+        r.get("auto_outcome", "OPEN") == "OPEN" and r.get("symbol") in ("BTC/USD", "BTCUSD")
+        for r in ai_sigs
+    )
+    btc_df5m = None
+    if has_open_btc or has_open_ai_btc:
+        try:
+            btc_df5m = get_btc_candles("5m", 1500)
+        except Exception as e:
+            logger.warning(f"Could not fetch BTC 5m bars for report refresh: {e}")
+
+    try:
+        btc_stats = (
+            generate_live_weekly_stats(symbol="BTCUSD", df5m=btc_df5m, now_utc=now_utc)
+            if weekly
+            else generate_live_daily_stats(symbol="BTCUSD", df5m=btc_df5m, now=now)
+        )
+        extra_sections.append(("سویپ نقدینگی BTC (BTCUSD)", btc_stats))
+    except Exception as e:
+        logger.warning(f"BTCUSD report stats error: {e}")
+
+    if (ENABLE_AI_SIGNALS and GEMINI_API_KEY) or ai_sigs:
+        try:
+            eval_map = {"EUR/USD": eur_df5m, "GBP/USD": gbp_df5m, "BTC/USD": btc_df5m, "BTCUSD": btc_df5m}
+            ai_stats = generate_live_ai_stats(
+                eval_5m_map=eval_map,
+                now=now,
+                now_utc=now_utc,
+                weekly=weekly,
+            )
+            extra_sections.append(("تحلیل تستی گوگل (AI Price Action)", ai_stats))
+        except Exception as e:
+            logger.warning(f"AI report stats error: {e}")
+
+    return extra_sections
+
+
 def send_sleep_if_needed(
     bot: TelegramBot,
     state: dict,
@@ -84,6 +161,7 @@ def send_sleep_if_needed(
     using state file. Returns (sent_sleep_msg, should_deploy_dashboard).
     """
     now = now or datetime.now(TIMEZONE)
+    now_utc = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
     _, _, session_key, session_label = get_session_window_utc(now)
     is_fx = ENABLE_EURUSD_SIGNALS and not ENABLE_GOLD_SIGNALS
     sym = "EUR/USD" if is_fx else "XAU/USD"
@@ -106,18 +184,7 @@ def send_sleep_if_needed(
         logger.warning(f"Could not fetch 5m bars for daily report refresh: {e}")
 
     daily_stats = generate_live_daily_stats(symbol=sym, df5m=df5m, now=now)
-    extra_sections = []
-    if ENABLE_GBPUSD_SIGNALS:
-        try:
-            gbp_df5m = get_gbpusd_5m(limit=1500)
-        except Exception as e:
-            gbp_df5m = None
-            logger.warning(f"Could not fetch GBP/USD 5m bars for daily report refresh: {e}")
-        try:
-            gbp_daily = generate_live_daily_stats(symbol="GBP/USD", df5m=gbp_df5m, now=now)
-            extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_daily))
-        except Exception as e:
-            logger.warning(f"GBP/USD daily stats error: {e}")
+    extra_sections = _build_extra_report_sections(df5m, is_fx=is_fx, now=now, now_utc=now_utc, weekly=False)
 
     sleep_msg = format_sleep_message(
         price,
@@ -170,18 +237,7 @@ def send_weekly_report_if_needed(
         logger.warning(f"Could not fetch 5m bars for weekly report refresh: {e}")
 
     stats = generate_live_weekly_stats(symbol=sym, df5m=df5m, now_utc=now_utc)
-    extra_sections = []
-    if ENABLE_GBPUSD_SIGNALS:
-        try:
-            gbp_df5m = get_gbpusd_5m(limit=1500)
-        except Exception as e:
-            gbp_df5m = None
-            logger.warning(f"Could not fetch GBP/USD 5m bars for weekly report refresh: {e}")
-        try:
-            gbp_weekly = generate_live_weekly_stats(symbol="GBP/USD", df5m=gbp_df5m, now_utc=now_utc)
-            extra_sections.append((f"{GBPUSD_STRATEGY_NAME} (GBP/USD)", gbp_weekly))
-        except Exception as e:
-            logger.warning(f"GBP/USD weekly stats error: {e}")
+    extra_sections = _build_extra_report_sections(df5m, is_fx=is_fx, now=now, now_utc=now_utc, weekly=True)
 
     sent = bot.send_message(
         format_weekly_report(stats, extra_sections=extra_sections or None),

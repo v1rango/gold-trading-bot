@@ -57,6 +57,20 @@ const INSTRUMENT_CONFIG = {
     calcLabel: "استاپ ($)",
     isFx: false,
   },
+  AI: {
+    symbol: "AI (جمینای)",
+    tvSymbol: "PEPPERSTONE:EURUSD",
+    tvScanUrl: "https://scanner.tradingview.com/forex/scan",
+    decimals: 5,
+    pricePrefix: "",
+    unitSize: 0.0001,
+    unitLabel: "p",
+    usdPerUnitPerLot: 10,
+    defaultCommUnits: 0.6,
+    calcBadge: "Multi",
+    calcLabel: "استاپ",
+    isFx: true,
+  },
 };
 
 function getInstrumentConfig(sym = activeSymbol) {
@@ -79,6 +93,17 @@ function getActiveMarketSnapshot() {
   if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_market || {};
   if (activeSymbol === "US30") return dashboardData.us30_market || {};
   if (activeSymbol === "BTCUSD") return dashboardData.btcusd_market || {};
+  if (activeSymbol === "AI") {
+    const ai = dashboardData.ai_status || {};
+    return {
+      symbol: "AI",
+      htf_bias: "NEUTRAL",
+      htf_text: `تحلیل تستی گوگل (${ai.model || "gemini-3.1-flash-lite"})`,
+      reason_1h: ai.detail || "در انتظار بسته شدن کندل 30M جدید...",
+      price: (dashboardData.market || {}).price,
+      change_24h: (dashboardData.market || {}).change_24h || 0,
+    };
+  }
   return dashboardData.market || {};
 }
 
@@ -102,6 +127,7 @@ function getActiveSignals() {
   if (activeSymbol === "GBP/USD") return (dashboardData.gbpusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
   if (activeSymbol === "US30") return (dashboardData.us30_signals || []).filter((s) => !isRetiredSignalRecord(s));
   if (activeSymbol === "BTCUSD") return (dashboardData.btcusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
+  if (activeSymbol === "AI") return (dashboardData.ai_signals || []).filter((s) => !isRetiredSignalRecord(s));
   return (dashboardData.signals || []).filter((s) => !isRetiredSignalRecord(s));
 }
 
@@ -411,6 +437,7 @@ function pulseAiForNewSignals(data) {
     ...(data?.gbpusd_signals || []),
     ...(data?.us30_signals || []),
     ...(data?.btcusd_signals || []),
+    ...(data?.ai_signals || []),
   ];
   const nextIds = new Set(allSigs.map((s) => s.id).filter(Boolean));
   if (knownSignalIds.size > 0) {
@@ -554,26 +581,64 @@ function renderBotSnapshot() {
           ? `${Number(m.spread).toFixed(1)} pts`
           : `$${Number(m.spread).toFixed(2)}`
       : "--";
-  const rows = [
-    ["RSI / ADX (4H)", i4h.rsi != null ? `${i4h.rsi} / ${i4h.adx ?? "-"}` : "--"],
-    ["EMA50 / 200 (4H)", i4h.ema_50 != null ? `${fp(i4h.ema_50)} / ${fp(i4h.ema_200)}` : "--"],
-    ["RSI 1H (14)", i1h.rsi ?? "--"],
-    ["ADX 1H", i1h.adx ?? "--"],
-    ["EMA200 (1H)", fp(i1h.ema_200)],
-    ["VWAP (15M / 5M)", i15.vwap != null ? `${fp(i15.vwap)} / ${fp(i5.vwap)}` : "--"],
-    ["RSI 30M (14 / 7)", i30.rsi != null ? `${i30.rsi} / ${i30.rsi_7 ?? "-"}` : "--"],
-    ["Stoch 30M (K/D)", i30.osc_k != null ? `${i30.osc_k} / ${i30.osc_d}` : "--"],
-    ["RSI 15M (7)", i15.rsi_7 ?? "--"],
-    ["Stoch 15M (K/D)", i15.osc_k != null ? `${i15.osc_k} / ${i15.osc_d}` : "--"],
-    ["EMA200 (15M)", fp(i15.ema_200)],
-    ["ATR 1H / 15M", i1h.atr != null ? `${i1h.atr} / ${i15.atr ?? "-"}` : "--"],
-    ["RSI 5M (7)", i5.rsi_7 ?? "--"],
-    ["Spread", spreadLabel],
-  ];
+  let rows;
+  if (activeSymbol === "AI") {
+    const ai = dashboardData.ai_status || {};
+    const bsum = ai.last_batch_summary || {};
+    rows = [
+      ["مدل جمینای", ai.model || "gemini-3.1-flash-lite"],
+      ["وضعیت اجرا", ai.status || "در انتظار کندل 30M"],
+      ["آخرین بررسی (UTC)", ai.updated_at_utc || "--"],
+      ["نتیجه EUR/USD", bsum.EURUSD || "--"],
+      ["نتیجه GBP/USD", bsum.GBPUSD || "--"],
+      ["نتیجه BTC/USD", bsum.BTCUSD || "--"],
+    ];
+  } else {
+    rows = [
+      ["RSI / ADX (4H)", i4h.rsi != null ? `${i4h.rsi} / ${i4h.adx ?? "-"}` : "--"],
+      ["EMA50 / 200 (4H)", i4h.ema_50 != null ? `${fp(i4h.ema_50)} / ${fp(i4h.ema_200)}` : "--"],
+      ["RSI 1H (14)", i1h.rsi ?? "--"],
+      ["ADX 1H", i1h.adx ?? "--"],
+      ["EMA200 (1H)", fp(i1h.ema_200)],
+      ["VWAP (15M / 5M)", i15.vwap != null ? `${fp(i15.vwap)} / ${fp(i5.vwap)}` : "--"],
+      ["RSI 30M (14 / 7)", i30.rsi != null ? `${i30.rsi} / ${i30.rsi_7 ?? "-"}` : "--"],
+      ["Stoch 30M (K/D)", i30.osc_k != null ? `${i30.osc_k} / ${i30.osc_d}` : "--"],
+      ["RSI 15M (7)", i15.rsi_7 ?? "--"],
+      ["Stoch 15M (K/D)", i15.osc_k != null ? `${i15.osc_k} / ${i15.osc_d}` : "--"],
+      ["EMA200 (15M)", fp(i15.ema_200)],
+      ["ATR 1H / 15M", i1h.atr != null ? `${i1h.atr} / ${i15.atr ?? "-"}` : "--"],
+      ["RSI 5M (7)", i5.rsi_7 ?? "--"],
+      ["Spread", spreadLabel],
+    ];
+  }
 
   document.getElementById("indicators-grid").innerHTML = rows
     .map(([k, v]) => `<div class="kv-row"><span class="muted">${escapeHtml(k)}</span><strong class="mono">${escapeHtml(v)}</strong></div>`)
     .join("");
+
+  const aiBanner = document.getElementById("ai-status-banner");
+  if (aiBanner) {
+    if (activeSymbol === "AI") {
+      const ai = dashboardData.ai_status || {};
+      const statusTxt =
+        ai.status === "ok"
+          ? "فعال ✅"
+          : ai.status === "disabled_no_key"
+            ? "کلید API تنظیم نشده ⚠️"
+            : ai.status === "api_error"
+              ? `خطای API ❌ (${ai.detail || ""})`
+              : "در انتظار اولین کندل 30M جدید";
+      const sumPairs = Object.entries(ai.last_batch_summary || {})
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(" | ");
+      aiBanner.innerHTML = `<strong>🧪 ${escapeHtml(ai.model || "gemini-3.1-flash-lite")}</strong> · ${escapeHtml(statusTxt)}${
+        sumPairs ? `<div class="muted mono" style="margin-top:4px;font-size:10.5px">${escapeHtml(sumPairs)}</div>` : ""
+      }`;
+      aiBanner.classList.remove("hidden");
+    } else {
+      aiBanner.classList.add("hidden");
+    }
+  }
 
   const riskWarnings = [m.news_warning, m.spread_warning].filter(Boolean).join(" | ");
   const reasonParts = [m.htf_text, m.reason_1h || "در انتظار اسکن بعدی...", riskWarnings].filter(Boolean);
@@ -845,6 +910,8 @@ function renderBotSignals(signals) {
 
       const beTag = !manualEntry && s.auto_outcome === "SL_HIT" && s.be_outcome === "BE_HIT" ? `<span class="tag tag-accent mono">BE@1R</span>` : "";
       const numTag = s.signal_num != null ? `<span class="tag tag-muted mono">#${escapeHtml(s.signal_num)}</span>` : "";
+      const symTag = activeSymbol === "AI" && s.symbol ? `<span class="tag tag-accent mono">${escapeHtml(s.symbol)}</span>` : "";
+      const confTag = activeSymbol === "AI" && s.confidence != null ? `<span class="tag tag-muted mono">${escapeHtml(s.confidence)}%</span>` : "";
       const manualTag = manualEntry ? `<span class="tag tag-accent">بسته دستی</span>` : "";
       const delayMs = Math.min(idx * 35, 280);
 
@@ -853,7 +920,9 @@ function renderBotSignals(signals) {
           <div class="sig-top">
             <div class="row-xs">
               ${numTag}
+              ${symTag}
               ${dirTag}
+              ${confTag}
               <strong style="font-size:12px">${escapeHtml(s.strategy_name)}</strong>
             </div>
             <div class="row-xs">
@@ -1738,8 +1807,9 @@ function setupCommandPalette() {
   const commands = [
     { label: "تغییر نماد به EUR/USD", meta: "Symbol", kw: "eurusd یورو", run: () => selectActiveSymbol("EUR/USD") },
     { label: "تغییر نماد به GBP/USD (زن خیانتکار)", meta: "Symbol", kw: "gbpusd پوند", run: () => selectActiveSymbol("GBP/USD") },
-    { label: "تغییر نماد به US30 (داو جونز)", meta: "Symbol", kw: "us30 dow داوجونز", run: () => selectActiveSymbol("US30") },
     { label: "تغییر نماد به BTCUSD (بیت‌کوین)", meta: "Symbol", kw: "btcusd bitcoin بیتکوین", run: () => selectActiveSymbol("BTCUSD") },
+    { label: "تغییر نماد به AI (تحلیل تستی گوگل)", meta: "AI", kw: "ai gemini جمینای هوش مصنوعی", run: () => selectActiveSymbol("AI") },
+    { label: "تغییر نماد به US30 (آرشیو)", meta: "Symbol", kw: "us30 dow داوجونز", run: () => selectActiveSymbol("US30") },
     { label: "نمایش چارت و سیگنال‌ها", meta: "View", kw: "terminal chart چارت سیگنال", run: () => switchView("terminal") },
     { label: "ورود به بخش ژورنال و وین‌ریت", meta: "View", kw: "journal ژورنال وینریت", run: () => switchView("journal") },
     { label: "فیلتر سیگنال‌ها: فقط سیگنال‌های فعال", meta: "Signals", kw: "signal open فعال باز", run: () => setSignalRailFilter("OPEN") },

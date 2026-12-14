@@ -20,6 +20,33 @@ logger = logging.getLogger(__name__)
 DEFAULT_LOTS: Tuple[float, ...] = (0.01, 0.03, 0.05)
 
 
+def _norm_report_symbol(sym: Any) -> str:
+    s = str(sym or "XAU/USD").strip()
+    if s.upper() in ("BTC/USD", "BTCUSD", "BTC/USDT", "BTCUSDT"):
+        return "BTCUSD"
+    return s
+
+
+def _default_comm_for_symbol(sym: str) -> float:
+    norm = _norm_report_symbol(sym)
+    if norm == "GBP/USD":
+        return GBPUSD_COMMISSION_PIPS
+    if norm == "EUR/USD":
+        return EURUSD_COMMISSION_PIPS
+    if norm == "BTCUSD":
+        return 10.0
+    return 0.0
+
+
+def _symbol_unit_spec(sym: str, commission_pips: Optional[float] = None) -> tuple[float, float, float]:
+    norm = _norm_report_symbol(sym)
+    if norm in ("EUR/USD", "GBP/USD"):
+        return 0.0001, 10.0, float(commission_pips if commission_pips is not None else 0.0)
+    if norm == "BTCUSD":
+        return 1.0, 1.0, float(commission_pips if commission_pips is not None else 0.0)
+    return 1.0, 100.0, float(commission_pips if commission_pips is not None else 0.0)
+
+
 def get_trading_session_dt(now: Optional[datetime] = None) -> datetime:
     """
     Anchor a Tehran timestamp to its trading session date (10:00 -> 00:00 next day).
@@ -85,19 +112,17 @@ def _compute_period_stats(
     lots: Tuple[float, ...] = DEFAULT_LOTS,
     use_be_outcome: bool = True,
     commission_pips: Optional[float] = None,
+    filter_by_symbol: bool = True,
 ) -> Dict[str, Any]:
     """
     Compute TP/SL/BE/Open counts and dollar PnL per lot size for signals within [start_utc, end_utc].
-    On EUR/USD & GBP/USD: 1.00 lot = $10/pip -> 0.01 lot = $0.10/pip.
-    On XAU/USD: 1.00 lot = $100 per $1 move -> 0.01 lot = $1.00 per $1 move.
+    Handles FX (1.00 lot = $10/pip), BTCUSD (1.00 lot = $1/$1 move), XAU/USD (1.00 lot = $100/$1),
+    and mixed-asset AI batches when filter_by_symbol=False.
     """
-    is_fx = symbol in ("EUR/USD", "GBP/USD")
-    pip_size = 0.0001 if is_fx else 1.0
-    usd_per_pip_per_lot = 10.0 if is_fx else 100.0
-
+    target_sym = _norm_report_symbol(symbol)
     period_sigs: List[dict] = []
     for s in signals:
-        if s.get("symbol", "XAU/USD") != symbol:
+        if filter_by_symbol and _norm_report_symbol(s.get("symbol", "XAU/USD")) != target_sym:
             continue
         sig_dt = _parse_utc(s.get("timestamp_utc"))
         if sig_dt is None:
@@ -118,8 +143,14 @@ def _compute_period_stats(
     net_r = 0.0
     sl_mfe_list: List[float] = []
     trade_lines: List[Dict[str, Any]] = []
+    lot_accum: Dict[float, Dict[str, float]] = {
+        lot: {"profit": 0.0, "loss": 0.0, "comm": 0.0, "net": 0.0} for lot in lots
+    }
 
     for s in period_sigs:
+        sig_sym = _norm_report_symbol(s.get("symbol", target_sym))
+        pip_size, usd_per_pip_per_lot, default_comm = _symbol_unit_spec(sig_sym, commission_pips)
+
         entry = float(s.get("entry", 0.0))
         sl = float(s.get("stop_loss", 0.0))
         tp = float(s.get("take_profit", 0.0))
@@ -136,36 +167,48 @@ def _compute_period_stats(
         out = s.get("be_outcome") if (use_be_outcome and s.get("be_outcome")) else raw_out
         tp_pips = abs(tp - entry) / pip_size
         sl_pips = abs(entry - sl) / pip_size
-        sig_comm = (
-            float(s["commission_pips"])
-            if s.get("commission_pips") is not None
-            else (float(commission_pips) if commission_pips is not None else 0.0)
-        )
+        sig_comm = float(s["commission_pips"]) if s.get("commission_pips") is not None else default_comm
         comm_r = (sig_comm / sl_pips) if sl_pips > 0 else 0.0
 
+        gp_u = 0.0
+        gl_u = 0.0
+        c_u = 0.0
         if out == "TP_HIT":
             tp_count += 1
             pips = tp_pips - sig_comm
+            gp_u = tp_pips
+            c_u = sig_comm
             gross_profit_pips += tp_pips
             total_comm_pips += sig_comm
             net_r += (rr if rr > 0 else (tp_pips / sl_pips if sl_pips > 0 else 1.5)) - comm_r
         elif out == "SL_HIT":
             sl_count += 1
             pips = -sl_pips - sig_comm
+            gl_u = sl_pips
+            c_u = sig_comm
             gross_loss_pips += sl_pips
             total_comm_pips += sig_comm
             net_r -= (1.0 + comm_r)
         elif out == "BE_HIT":
             be_count += 1
             pips = -sig_comm
+            c_u = sig_comm
             total_comm_pips += sig_comm
             net_r -= comm_r
         else:
             open_count += 1
             pips = 0.0
 
+        for lot in lots:
+            usd_per_u = lot * usd_per_pip_per_lot
+            lot_accum[lot]["profit"] += gp_u * usd_per_u
+            lot_accum[lot]["loss"] += gl_u * usd_per_u
+            lot_accum[lot]["comm"] += c_u * usd_per_u
+            lot_accum[lot]["net"] += pips * usd_per_u
+
         trade_lines.append({
             "signal_num": s.get("signal_num"),
+            "symbol": sig_sym,
             "direction": s.get("direction", ""),
             "outcome": out,
             "pips": round(pips, 1),
@@ -178,19 +221,15 @@ def _compute_period_stats(
 
     lot_breakdown: List[Dict[str, Any]] = []
     for lot in lots:
-        usd_per_pip = lot * usd_per_pip_per_lot
-        profit_usd = round(gross_profit_pips * usd_per_pip, 2)
-        loss_usd = round(gross_loss_pips * usd_per_pip, 2)
-        comm_usd = round(total_comm_pips * usd_per_pip, 2)
-        net_usd = round(net_pips * usd_per_pip, 2)
+        acc = lot_accum[lot]
         lot_row: Dict[str, Any] = {
             "lot": lot,
-            "profit_usd": profit_usd,
-            "loss_usd": loss_usd,
-            "net_usd": net_usd,
+            "profit_usd": round(acc["profit"], 2),
+            "loss_usd": round(acc["loss"], 2),
+            "net_usd": round(acc["net"], 2),
         }
-        if comm_usd > 0:
-            lot_row["commission_usd"] = comm_usd
+        if acc["comm"] > 0:
+            lot_row["commission_usd"] = round(acc["comm"], 2)
         lot_breakdown.append(lot_row)
 
     avg_sl_mfe_pips = round(sum(sl_mfe_list) / len(sl_mfe_list), 1) if sl_mfe_list else None
@@ -225,6 +264,7 @@ def compute_daily_stats(
     now: Optional[datetime] = None,
     use_be_outcome: bool = True,
     commission_pips: Optional[float] = None,
+    filter_by_symbol: bool = True,
 ) -> Dict[str, Any]:
     """Compute daily TP/SL/unknown counts and lot-size USD PnL for the active/just-ended Tehran session."""
     start_utc, end_utc, session_key, session_label = get_session_window_utc(now)
@@ -236,6 +276,7 @@ def compute_daily_stats(
         lots=lots,
         use_be_outcome=use_be_outcome,
         commission_pips=commission_pips,
+        filter_by_symbol=filter_by_symbol,
     )
     stats["session_date"] = session_key
     stats["date_label"] = session_label
@@ -249,6 +290,7 @@ def compute_weekly_stats(
     now_utc: Optional[datetime] = None,
     use_be_outcome: bool = True,
     commission_pips: Optional[float] = None,
+    filter_by_symbol: bool = True,
 ) -> Dict[str, Any]:
     """Compute weekly TP/SL/BE/Open counts and dollar PnL per lot size."""
     week_start, now, week_key = get_week_window_utc(now_utc)
@@ -260,6 +302,7 @@ def compute_weekly_stats(
         lots=lots,
         use_be_outcome=use_be_outcome,
         commission_pips=commission_pips,
+        filter_by_symbol=filter_by_symbol,
     )
     start_tehran_dt = week_start.astimezone(TIMEZONE)
     end_tehran_dt = now.astimezone(TIMEZONE)
@@ -270,12 +313,24 @@ def compute_weekly_stats(
     return stats
 
 
+def _history_key_for_symbol(symbol: str) -> str:
+    norm = _norm_report_symbol(symbol)
+    if norm == "GBP/USD":
+        return "gbpusd_signals"
+    if norm == "BTCUSD":
+        return "btcusd_signals"
+    if norm == "AI":
+        return "ai_signals"
+    return "signals"
+
+
 def _refresh_history_signals(symbol: str, df5m: Optional[pd.DataFrame]) -> List[dict]:
     history = _load_history()
-    sig_key = "gbpusd_signals" if symbol == "GBP/USD" else "signals"
+    sig_key = _history_key_for_symbol(symbol)
     signals = history.get(sig_key, [])
     if df5m is not None and not df5m.empty and signals:
-        _evaluate_open_signals(signals, df5m, active_symbol=symbol)
+        target = _norm_report_symbol(symbol)
+        _evaluate_open_signals(signals, df5m, active_symbol=target)
         history[sig_key] = signals
         _save_history(history)
     return signals
@@ -288,12 +343,10 @@ def generate_live_daily_stats(
 ) -> Dict[str, Any]:
     """Load persisted signal history, refresh open outcomes if df5m is supplied, and return daily stats."""
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
-    comm = (
-        GBPUSD_COMMISSION_PIPS
-        if symbol == "GBP/USD"
-        else (EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0)
-    )
-    return compute_daily_stats(signals, symbol=symbol, now=now, commission_pips=comm)
+    norm = _norm_report_symbol(symbol)
+    comm = _default_comm_for_symbol(norm)
+    use_be = norm != "BTCUSD"
+    return compute_daily_stats(signals, symbol=norm, now=now, use_be_outcome=use_be, commission_pips=comm)
 
 
 def generate_live_weekly_stats(
@@ -303,12 +356,37 @@ def generate_live_weekly_stats(
 ) -> Dict[str, Any]:
     """Load persisted signal history, refresh open outcomes if df5m is supplied, and return weekly stats."""
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
-    comm = (
-        GBPUSD_COMMISSION_PIPS
-        if symbol == "GBP/USD"
-        else (EURUSD_COMMISSION_PIPS if symbol == "EUR/USD" else 0.0)
+    norm = _norm_report_symbol(symbol)
+    comm = _default_comm_for_symbol(norm)
+    use_be = norm != "BTCUSD"
+    return compute_weekly_stats(signals, symbol=norm, now_utc=now_utc, use_be_outcome=use_be, commission_pips=comm)
+
+
+def generate_live_ai_stats(
+    eval_5m_map: Optional[Dict[str, Optional[pd.DataFrame]]] = None,
+    now: Optional[datetime] = None,
+    now_utc: Optional[datetime] = None,
+    weekly: bool = False,
+) -> Dict[str, Any]:
+    """Compute daily or weekly stats across mixed-symbol AI Price-Action signals."""
+    history = _load_history()
+    signals = history.get("ai_signals", []) or []
+    if eval_5m_map and signals:
+        changed = False
+        for sym_label, df5 in eval_5m_map.items():
+            if df5 is not None and not df5.empty:
+                _evaluate_open_signals(signals, df5, active_symbol=sym_label)
+                changed = True
+        if changed:
+            history["ai_signals"] = signals
+            _save_history(history)
+    if weekly:
+        return compute_weekly_stats(
+            signals, symbol="AI", now_utc=now_utc, use_be_outcome=False, filter_by_symbol=False
+        )
+    return compute_daily_stats(
+        signals, symbol="AI", now=now, use_be_outcome=False, filter_by_symbol=False
     )
-    return compute_weekly_stats(signals, symbol=symbol, now_utc=now_utc, commission_pips=comm)
 
 
 def should_send_weekly_report(state: dict, now_utc: Optional[datetime] = None) -> bool:
