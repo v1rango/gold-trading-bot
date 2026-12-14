@@ -52,7 +52,7 @@ def scan_btc_sweep_engine(
         return [], "اندیکاتورهای BTC آماده نیستند"
     df = _to_naive_utc_index(df1h)
     ts_bar = df.index[-2]
-    if not _is_candle_fresh(ts_bar, max_age_minutes=90, now_utc=now_utc):
+    if not _is_candle_fresh(ts_bar, max_age_minutes=130, now_utc=now_utc):
         return [], "کندل 1H بیت‌کوین تازه نیست"
     t_eval = ts_bar + pd.Timedelta(hours=1)
     if t_eval.weekday() >= 5:
