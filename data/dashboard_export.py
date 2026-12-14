@@ -24,6 +24,8 @@ from config import (
     GBPUSD_COMMISSION_PIPS,
     GBPUSD_STRATEGY_NAME,
     GBPUSD_SYMBOL,
+    GOLD_PB_COMMISSION_USD,
+    GOLD_PB_STRATEGY_NAME,
     TIMEZONE,
 )
 from data.mongo_store import (
@@ -71,12 +73,14 @@ def _load_local_history() -> Optional[Dict[str, Any]]:
                 data["signals"] = [s for s in raw_sigs if not is_retired_eurusd_5m_signal(s)]
                 data.setdefault("gbpusd_signals", [])
                 data.setdefault("btcusd_signals", [])
+                data.setdefault("xauusd_signals", [])
                 data.setdefault("ai_signals", [])
                 data.setdefault("news", [])
                 data.setdefault("news_updated_utc", "")
                 data.setdefault("market", {})
                 data.setdefault("gbpusd_market", {})
                 data.setdefault("btcusd_market", {})
+                data.setdefault("xauusd_market", {})
                 return data
         except Exception as e:
             logger.warning(f"Failed to read {HISTORY_FILE}: {e}")
@@ -90,15 +94,18 @@ def _load_history() -> Dict[str, Any]:
             remote["signals"] = [s for s in remote.get("signals", []) if not is_retired_eurusd_5m_signal(s)]
             remote.setdefault("gbpusd_signals", [])
             remote.setdefault("btcusd_signals", [])
+            remote.setdefault("xauusd_signals", [])
             remote.setdefault("ai_signals", [])
             remote.setdefault("gbpusd_market", {})
             remote.setdefault("btcusd_market", {})
+            remote.setdefault("xauusd_market", {})
             return remote
         local_seed = _load_local_history()
         if local_seed is not None and (
             local_seed.get("signals")
             or local_seed.get("gbpusd_signals")
             or local_seed.get("btcusd_signals")
+            or local_seed.get("xauusd_signals")
             or local_seed.get("ai_signals")
             or local_seed.get("news")
             or local_seed.get("market")
@@ -114,12 +121,14 @@ def _load_history() -> Dict[str, Any]:
         "signals": [],
         "gbpusd_signals": [],
         "btcusd_signals": [],
+        "xauusd_signals": [],
         "ai_signals": [],
         "news": [],
         "news_updated_utc": "",
         "market": {},
         "gbpusd_market": {},
         "btcusd_market": {},
+        "xauusd_market": {},
     }
 
 
@@ -327,13 +336,22 @@ def _replay_signal_bars(
     return outcome, be_outcome, hit_1r, max_fav_pips, max_adv_pips
 
 
+def _flat_tehran_deadline_utc(anchor_utc: pd.Timestamp) -> pd.Timestamp:
+    """23:55 Asia/Tehran on the entry day (or next day if >=23:55 Tehran), returned as naive UTC."""
+    tehran = anchor_utc.tz_localize("UTC").tz_convert(TIMEZONE)
+    flat_t = tehran.replace(hour=23, minute=55, second=0, microsecond=0)
+    if flat_t <= tehran:
+        flat_t = flat_t + pd.Timedelta(days=1)
+    return flat_t.tz_convert("UTC").tz_localize(None)
+
+
 def _evaluate_open_signals(
     signals: List[dict],
     df5m: Optional[pd.DataFrame],
     active_symbol: Optional[str] = None,
 ) -> List[dict]:
     """
-    Check 5m OHLC candles since each signal to detect TP_HIT, SL_HIT, or 1R breakeven.
+    Check 5m OHLC candles since each signal to detect LIMIT fill/expiry, TP_HIT, SL_HIT, TIME_EXIT, or 1R breakeven.
     Also records `be_outcome` (simulating SL moved to entry after +1R) for reporting.
     Returns newly triggered lifecycle events for open signals only.
     """
@@ -345,6 +363,7 @@ def _evaluate_open_signals(
     idx_utc = [_to_naive_utc(i) for i in df_eval.index]
     df_eval["_utc"] = idx_utc
     df_eval = df_eval.sort_values("_utc")
+    last_bar_utc = df_eval["_utc"].iloc[-1]
 
     for sig in signals:
         if active_symbol is not None and sig.get("symbol", "XAU/USD") != active_symbol:
@@ -358,6 +377,10 @@ def _evaluate_open_signals(
         # Only examine 5m candles whose bar open time is at or after signal emission
         sub = df_eval[df_eval["_utc"] >= sig_utc]
         covers_from_entry = (not sub.empty) and (sub.iloc[0]["_utc"] <= sig_utc + pd.Timedelta(minutes=10))
+
+        if sig.get("auto_outcome") in ("TIME_EXIT", "EXPIRED"):
+            sig.setdefault("be_outcome", sig["auto_outcome"])
+            continue
 
         if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT"):
             sig.setdefault("be_outcome", sig["auto_outcome"])
@@ -399,6 +422,60 @@ def _evaluate_open_signals(
         is_fx = sig.get("symbol", "XAU/USD") in ("EUR/USD", "GBP/USD") or int(sig.get("decimals", 2)) >= 4
         pip_size = 0.0001 if is_fx else 1.0
         sig_spread_pips = float(sig.get("spread_pips") or 0.0)
+        spread_offset = max(0.0, sig_spread_pips) * pip_size
+
+        # Handle LIMIT order pending -> filled / expired lifecycle before SL/TP tracking
+        anchor_utc = sig_utc
+        if str(sig.get("order_type", "MARKET")).upper() == "LIMIT":
+            if sig.get("limit_status", "PENDING") != "FILLED":
+                expires_utc = _to_naive_utc(sig.get("expires_utc")) or (sig_utc + pd.Timedelta(minutes=30))
+                fill_utc = None
+                expired = False
+                for _, bar in sub.iterrows():
+                    b_utc = bar["_utc"]
+                    if b_utc >= expires_utc:
+                        expired = True
+                        break
+                    hi, lo = float(bar["high"]), float(bar["low"])
+                    if direction == "BUY":
+                        if hi >= tp:
+                            expired = True
+                            break
+                        if lo + spread_offset <= entry:
+                            fill_utc = b_utc
+                            break
+                    elif direction == "SELL":
+                        if lo + spread_offset <= tp:
+                            expired = True
+                            break
+                        if hi >= entry:
+                            fill_utc = b_utc
+                            break
+                if expired or (fill_utc is None and last_bar_utc >= expires_utc):
+                    sig["limit_status"] = "EXPIRED"
+                    sig["auto_outcome"] = "EXPIRED"
+                    sig["be_outcome"] = "EXPIRED"
+                    events.append({"type": "LIMIT_EXPIRED", "signal": dict(sig)})
+                    continue
+                if fill_utc is None:
+                    continue
+                sig["limit_status"] = "FILLED"
+                sig["filled_at_utc"] = fill_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                events.append({"type": "LIMIT_FILLED", "signal": dict(sig)})
+                anchor_utc = fill_utc
+                sub = df_eval[df_eval["_utc"] >= fill_utc]
+            else:
+                fill_utc = _to_naive_utc(sig.get("filled_at_utc")) or sig_utc
+                anchor_utc = fill_utc
+                sub = df_eval[df_eval["_utc"] >= fill_utc]
+                covers_from_entry = (not sub.empty) and (sub.iloc[0]["_utc"] <= fill_utc + pd.Timedelta(minutes=10))
+
+        flat_after = pd.DataFrame()
+        sub_replay = sub
+        if sig.get("intraday_flat"):
+            flat_utc = _flat_tehran_deadline_utc(anchor_utc)
+            flat_after = sub[sub["_utc"] >= flat_utc]
+            sub_replay = sub[sub["_utc"] < flat_utc]
 
         max_fav_pips = float(sig.get("max_profit_pips") or 0.0)
         max_adv_pips = float(sig.get("max_dd_pips") or 0.0)
@@ -409,15 +486,28 @@ def _evaluate_open_signals(
         init_hit_1r = False if covers_from_entry else (bool(sig.get("alerted_1r", False)) or prev_be == "BE_HIT")
         init_be = "OPEN" if covers_from_entry else prev_be
 
-        outcome, be_outcome, hit_1r, max_fav_pips, max_adv_pips = _replay_signal_bars(
-            sub, entry, sl, tp, direction, risk_dist, be_1r, pip_size,
-            initial_hit_1r=init_hit_1r,
-            initial_be_outcome=init_be,
-            initial_outcome=prev_auto,
-            max_fav_pips=max_fav_pips,
-            max_adv_pips=max_adv_pips,
-            spread_pips=sig_spread_pips,
-        )
+        if not sub_replay.empty:
+            outcome, be_outcome, hit_1r, max_fav_pips, max_adv_pips = _replay_signal_bars(
+                sub_replay, entry, sl, tp, direction, risk_dist, be_1r, pip_size,
+                initial_hit_1r=init_hit_1r,
+                initial_be_outcome=init_be,
+                initial_outcome=prev_auto,
+                max_fav_pips=max_fav_pips,
+                max_adv_pips=max_adv_pips,
+                spread_pips=sig_spread_pips,
+            )
+        else:
+            outcome, be_outcome, hit_1r = prev_auto, prev_be, init_hit_1r
+
+        if outcome == "OPEN" and not flat_after.empty:
+            flat_bar = flat_after.iloc[0]
+            raw_open = float(flat_bar["open"])
+            exit_px = raw_open if direction == "BUY" else (raw_open + spread_offset)
+            dec = int(sig.get("decimals", 2))
+            sig["exit_price"] = round(exit_px, dec)
+            outcome = "TIME_EXIT"
+            if be_outcome == "OPEN":
+                be_outcome = "TIME_EXIT"
 
         risk_pips = risk_dist / pip_size if risk_dist > 0 else 0.0
         sig["max_profit_pips"] = round(max_fav_pips, 1)
@@ -427,7 +517,7 @@ def _evaluate_open_signals(
         sig["auto_outcome"] = outcome
         sig["be_outcome"] = be_outcome
         sig["be_verified_v2"] = True
-        if outcome in ("TP_HIT", "SL_HIT"):
+        if outcome in ("TP_HIT", "SL_HIT", "TIME_EXIT"):
             events.append({"type": outcome, "signal": dict(sig)})
         elif hit_1r and not sig.get("alerted_1r"):
             sig["alerted_1r"] = True
@@ -610,8 +700,10 @@ def _indices_signature(history: Dict[str, Any]) -> tuple:
     return (
         _sig_snap(history.get("us30_signals")),
         _sig_snap(history.get("btcusd_signals")),
+        _sig_snap(history.get("xauusd_signals")),
         (history.get("us30_market") or {}).get("price"),
         (history.get("btcusd_market") or {}).get("price"),
+        (history.get("xauusd_market") or {}).get("price"),
     )
 
 
@@ -650,9 +742,83 @@ def _attach_indices_to_payload(history: Dict[str, Any], payload: Dict[str, Any])
             elif snap.get("btcusd_market"):
                 history["btcusd_market"] = snap["btcusd_market"]
 
-    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals", "ai_signals", "ai_status"):
+    for key in ("us30_market", "us30_signals", "btcusd_market", "btcusd_signals", "xauusd_market", "xauusd_signals", "ai_signals", "ai_status"):
         if history.get(key):
             payload[key] = history[key]
+
+
+def export_xauusd_dashboard_snapshot(
+    price: dict,
+    df1h: Optional[pd.DataFrame],
+    df15m: Optional[pd.DataFrame],
+    df5m: Optional[pd.DataFrame],
+    xau_signals: List[dict],
+    htf_bias: str = "NEUTRAL",
+    htf_text: str = "",
+    reason: str = "",
+    risk_info: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Persist live XAU/USD market snapshot and PB_LIMIT_EUR25 signals into MongoDB & dashboard JSON."""
+    history = _load_history()
+    now_utc = datetime.now(timezone.utc)
+    now_tehran = datetime.now(TIMEZONE)
+    ts_utc_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts_tehran_str = now_tehran.strftime("%Y-%m-%d %H:%M")
+
+    risk = risk_info or {}
+    spread_val = risk.get("spread")
+    if spread_val is None and price.get("ask") is not None and price.get("bid") is not None:
+        spread_val = round(abs(float(price["ask"]) - float(price["bid"])), 2)
+
+    normalized_xau = []
+    for s in (xau_signals or []):
+        if isinstance(s, dict):
+            rec = dict(s)
+            rec["symbol"] = "XAU/USD"
+            normalized_xau.append(rec)
+
+    xau_market = {
+        "symbol": "XAU/USD",
+        "decimals": 2,
+        "price": price.get("price"),
+        "bid": price.get("bid"),
+        "ask": price.get("ask"),
+        "spread": spread_val,
+        "spread_unit": "$",
+        "spread_warning": risk.get("spread_warning", ""),
+        "news_warning": risk.get("news_warning", ""),
+        "change_24h": price.get("change_24h", 0.0),
+        "source": price.get("source", "OANDA:XAUUSD"),
+        "broker": "Trendo ECN",
+        "commission_pips": GOLD_PB_COMMISSION_USD,
+        "htf_bias": htf_bias,
+        "htf_text": htf_text or f"{GOLD_PB_STRATEGY_NAME} (RR 1:2)",
+        "reason_1h": reason,
+        "indicators_1h": _extract_tf_snapshot(df1h, 2),
+        "indicators_15m": _extract_tf_snapshot(df15m, 2),
+        "indicators_5m": _extract_tf_snapshot(df5m, 2),
+    }
+
+    history["xauusd_market"] = xau_market
+    history["xauusd_signals"] = _merge_signals_by_id(normalized_xau, history.get("xauusd_signals"))
+    history["updated_at_tehran"] = ts_tehran_str
+
+    payload: Dict[str, Any] = {
+        "updated_at_utc": ts_utc_iso,
+        "updated_at_tehran": ts_tehran_str,
+        "market": history.get("market", {}),
+        "signals": history.get("signals", []),
+        "news": history.get("news", []),
+    }
+    if history.get("gbpusd_market"):
+        payload["gbpusd_market"] = history["gbpusd_market"]
+    if history.get("gbpusd_signals"):
+        payload["gbpusd_signals"] = history["gbpusd_signals"]
+
+    _attach_indices_to_payload(history, payload)
+    _save_history(history)
+    _write_output_json(payload)
+    logger.info(f"XAU/USD dashboard snapshot exported ({len(payload.get('xauusd_signals', []))} signals).")
 
 
 def export_btcusd_dashboard_snapshot(

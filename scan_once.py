@@ -25,11 +25,13 @@ from config import (
     ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
+    ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
     GBPUSD_STRATEGY_NAME,
     GEMINI_API_KEY,
+    GOLD_PB_STRATEGY_NAME,
     START_HOUR,
     TIMEZONE,
     validate_telegram_config,
@@ -47,6 +49,7 @@ from strategies.scan_runner import (
     run_btc_sweep_scan,
     run_eurusd_scan,
     run_gbpusd_scan,
+    run_gold_pb_scan,
     run_gold_scan,
 )
 from strategies.weekly_report import (
@@ -133,6 +136,24 @@ def _build_extra_report_sections(
         extra_sections.append(("سویپ نقدینگی BTC (BTCUSD)", btc_stats))
     except Exception as e:
         logger.warning(f"BTCUSD report stats error: {e}")
+
+    xau_sigs = hist.get("xauusd_signals", []) or []
+    if ENABLE_GOLD_PB_SIGNALS or xau_sigs:
+        xau_df5m = None
+        if any(r.get("auto_outcome", "OPEN") == "OPEN" for r in xau_sigs):
+            try:
+                xau_df5m = get_gold_5m(limit=1500)
+            except Exception as e:
+                logger.warning(f"Could not fetch Gold 5m bars for report refresh: {e}")
+        try:
+            xau_stats = (
+                generate_live_weekly_stats(symbol="XAU/USD", df5m=xau_df5m, now_utc=now_utc)
+                if weekly
+                else generate_live_daily_stats(symbol="XAU/USD", df5m=xau_df5m, now=now)
+            )
+            extra_sections.append((f"{GOLD_PB_STRATEGY_NAME} (XAU/USD)", xau_stats))
+        except Exception as e:
+            logger.warning(f"XAU/USD report stats error: {e}")
 
     if (ENABLE_AI_SIGNALS and GEMINI_API_KEY) or ai_sigs:
         try:
@@ -323,6 +344,11 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
         run_btc_sweep_scan(bot, is_manual=False, now=now)
     except Exception as e:
         logger.warning(f"BTC sweep auto scan warning (non-fatal): {e}")
+    if ENABLE_GOLD_PB_SIGNALS:
+        try:
+            run_gold_pb_scan(bot, is_manual=False, now=now)
+        except Exception as e:
+            logger.warning(f"Gold PB auto scan warning (non-fatal): {e}")
     if ENABLE_GOLD_SIGNALS:
         gold_state = state if not is_fx_only else load_state()
         run_gold_scan(bot, is_manual=False, send_wakeup_msg=False, state=gold_state, now=now)
@@ -414,6 +440,11 @@ def main():
             run_btc_sweep_scan(bot, is_manual=args.manual)
         except Exception as e:
             logger.warning(f"BTC sweep scan warning (non-fatal): {e}")
+        if ENABLE_GOLD_PB_SIGNALS:
+            try:
+                run_gold_pb_scan(bot, is_manual=args.manual)
+            except Exception as e:
+                logger.warning(f"Gold PB scan warning (non-fatal): {e}")
         if ENABLE_GOLD_SIGNALS:
             gold_state = state if not is_fx else load_state()
             run_gold_scan(

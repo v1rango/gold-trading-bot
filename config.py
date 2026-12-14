@@ -48,11 +48,28 @@ def validate_telegram_config() -> tuple[str, list[str]]:
 MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
 MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "trading_bot").strip() or "trading_bot"
 
-# ===== Gold (disabled by default until strategy overhaul) =====
+# ===== Gold legacy multi-engine (disabled; replaced by calibrated PB_LIMIT_EUR25 below) =====
 GOLD_SYMBOL = "OANDA:XAUUSD"
 ENABLE_GOLD_SIGNALS = os.getenv("ENABLE_GOLD_SIGNALS", "false").strip().lower() in (
     "1", "true", "yes", "on"
 )
+
+# ===== Gold Phase-2 Verified Engine: PB_LIMIT_EUR25 (M15 EMA20 Limit + H1 ADX>=25 + EUR H1 Confirm) =====
+ENABLE_GOLD_PB_SIGNALS = os.getenv("ENABLE_GOLD_PB_SIGNALS", "true").strip().lower() in (
+    "1", "true", "yes", "on"
+)
+GOLD_PB_STRATEGY_NAME      = "پولبک لیمیت طلا (EUR-Confirm)"
+GOLD_PB_DECIMALS           = 2
+GOLD_PB_MAX_SPREAD_USD     = 0.60   # Block wide rollover/news spread spikes on XAU/USD
+GOLD_PB_COMMISSION_USD     = 0.07   # ~$7.00 round-turn per 1.00 lot ($0.07 per 0.01 lot / oz)
+GOLD_PB_MIN_ADX            = 25.0   # Gold H1 ADX floor
+GOLD_PB_RR_RATIO           = 2.0    # Nominal R:R (backtest EffRR ~1.82)
+GOLD_PB_MAX_WAIT_MIN       = 30     # Limit order expiration: 6 x 5M bars (30 minutes)
+GOLD_PB_DAILY_MAX_LOSS_R   = 2.0
+GOLD_PB_NEWS_BEFORE_MIN    = 15
+GOLD_PB_NEWS_AFTER_MIN     = 15
+GOLD_PB_STATE_FILE         = "state_xauusd.json"
+GOLD_PB_HISTORY_FILE       = "xauusd_history.json"
 
 # ===== EUR/USD (Trendo ECN calibrated) =====
 EURUSD_BROKER_NAME         = "Trendo ECN"

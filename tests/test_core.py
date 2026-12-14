@@ -2808,3 +2808,275 @@ def test_btc_and_ai_daily_weekly_report_sections(monkeypatch, tmp_path):
         assert "سویپ نقدینگی BTC (BTCUSD)" in report_msg
         assert "تحلیل تستی گوگل (AI Price Action)" in report_msg
         assert "+$9.90" in report_msg
+
+
+def _make_gold_pb_frames(now_utc: datetime, bullish: bool = True, eur_aligned: bool = True, adx_val: float = 30.0):
+    """Build synthetic M15/1H Gold + 1H EUR frames matching PB_LIMIT_EUR25 closed-bar logic."""
+    # Closed 15M bar is iloc[-2]; timestamp open = now_utc - 15m (bar close = now_utc)
+    open_15 = now_utc.replace(tzinfo=None) - timedelta(minutes=15)
+    idx15 = pd.date_range(end=open_15 + timedelta(minutes=15), periods=60, freq="15min")
+    base = 2650.0
+    atr_val = 4.0
+    df15 = pd.DataFrame(
+        {
+            "open": base,
+            "high": base + 1.0,
+            "low": base - 1.0,
+            "close": base,
+            "volume": 500.0,
+            "ema_20": base,
+            "vwap": base - 2.0 if bullish else base + 2.0,
+            "atr": atr_val,
+        },
+        index=idx15,
+    )
+    # Closed pullback bar (iloc[-2]) & swing3 window (iloc[-4:-1])
+    if bullish:
+        df15.iloc[-4:-1, df15.columns.get_loc("low")] = base - 2.4
+        df15.iloc[-2, df15.columns.get_loc("low")] = base + 0.3
+        df15.iloc[-2, df15.columns.get_loc("close")] = base + 1.5
+    else:
+        df15.iloc[-4:-1, df15.columns.get_loc("high")] = base + 2.4
+        df15.iloc[-2, df15.columns.get_loc("high")] = base - 0.3
+        df15.iloc[-2, df15.columns.get_loc("close")] = base - 1.5
+
+    open_1h = now_utc.replace(tzinfo=None).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    idx1h = pd.date_range(end=open_1h + timedelta(hours=1), periods=220, freq="1h")
+    if bullish:
+        df1h = pd.DataFrame(
+            {"open": base, "high": base + 2.0, "low": base - 2.0, "close": base + 10.0, "ema_50": base + 4.0, "ema_200": base - 10.0, "adx": adx_val},
+            index=idx1h,
+        )
+    else:
+        df1h = pd.DataFrame(
+            {"open": base, "high": base + 2.0, "low": base - 2.0, "close": base - 10.0, "ema_50": base - 4.0, "ema_200": base + 10.0, "adx": adx_val},
+            index=idx1h,
+        )
+
+    eur_up = bullish if eur_aligned else (not bullish)
+    eur_df1h = pd.DataFrame(
+        {
+            "open": 1.08,
+            "high": 1.081,
+            "low": 1.079,
+            "close": 1.085 if eur_up else 1.075,
+            "ema_50": 1.080,
+        },
+        index=idx1h,
+    )
+    return df15, df1h, eur_df1h
+
+
+def test_gold_pb_engine_geometry_eur_confirm_and_session_windows():
+    from strategies.gold_pb_engine import scan_gold_pb_engine
+
+    # 2026-12-14 08:00 UTC -> closed 15M open = 07:45 UTC (inside 07-09 window)
+    t_ok = datetime(2026, 12, 14, 8, 0, tzinfo=timezone.utc)
+    df15, df1h, eur1h = _make_gold_pb_frames(t_ok, bullish=True, eur_aligned=True, adx_val=28.0)
+    sigs, _, _ = scan_gold_pb_engine(df15, df1h, eur1h, live_price=2651.5, now_utc=t_ok)
+    assert len(sigs) == 1
+    s = sigs[0]
+    assert s.direction == "BUY"
+    assert s.order_type == "LIMIT" and s.valid_minutes == 30
+    assert s.entry == pytest.approx(2650.0)
+    assert s.stop_loss == pytest.approx(2650.0 - 2.4 - 0.15 * 4.0)  # 2647.0
+    assert s.take_profit == pytest.approx(2650.0 + 2.0 * 3.0)       # 2656.0
+    assert s.rr_ratio == 2.0
+
+    # EUR opposite direction vetoes Gold BUY
+    _, _, eur_bad = _make_gold_pb_frames(t_ok, bullish=True, eur_aligned=False, adx_val=28.0)
+    sigs_veto, _, reason_veto = scan_gold_pb_engine(df15, df1h, eur_bad, live_price=2651.5, now_utc=t_ok)
+    assert sigs_veto == [] and "EUR/USD" in reason_veto
+
+    # ADX < 25 vetoes
+    _, df1h_weak, _ = _make_gold_pb_frames(t_ok, bullish=True, eur_aligned=True, adx_val=22.0)
+    sigs_weak, _, _ = scan_gold_pb_engine(df15, df1h_weak, eur1h, live_price=2651.5, now_utc=t_ok)
+    assert sigs_weak == []
+
+    # Outside session window (09:00-11:00 UTC excluded)
+    t_off = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+    df15_off, df1h_off, eur_off = _make_gold_pb_frames(t_off, bullish=False, eur_aligned=True, adx_val=28.0)
+    sigs_off, _, _ = scan_gold_pb_engine(df15_off, df1h_off, eur_off, live_price=2648.5, now_utc=t_off)
+    assert sigs_off == []
+
+
+def test_gold_limit_lifecycle_fill_tp_expiry_and_tehran_flat():
+    from data.dashboard_export import _evaluate_open_signals
+
+    # A) Pending -> Filled -> TP_HIT (only evaluates SL/TP after fill)
+    sig_tp = {
+        "id": "xau_tp", "symbol": "XAU/USD", "decimals": 2, "signal_num": 1,
+        "timestamp_utc": "2026-12-14T12:00:00Z", "expires_utc": "2026-12-14T12:30:00Z",
+        "order_type": "LIMIT", "limit_status": "PENDING", "intraday_flat": True,
+        "direction": "BUY", "entry": 2650.0, "stop_loss": 2647.0, "take_profit": 2656.0,
+        "rr_ratio": 2.0, "auto_outcome": "OPEN", "spread_pips": 0.10,
+    }
+    # B) Pending -> EXPIRED (30m expires before pulling back to 2650)
+    sig_exp = {
+        "id": "xau_exp", "symbol": "XAU/USD", "decimals": 2, "signal_num": 2,
+        "timestamp_utc": "2026-12-14T12:00:00Z", "expires_utc": "2026-12-14T12:30:00Z",
+        "order_type": "LIMIT", "limit_status": "PENDING", "intraday_flat": True,
+        "direction": "BUY", "entry": 2645.0, "stop_loss": 2642.0, "take_profit": 2651.0,
+        "rr_ratio": 2.0, "auto_outcome": "OPEN", "spread_pips": 0.10,
+    }
+    # C) Filled -> intraday flat at 23:55 Tehran (20:25 UTC)
+    sig_flat = {
+        "id": "xau_flat", "symbol": "XAU/USD", "decimals": 2, "signal_num": 3,
+        "timestamp_utc": "2026-12-14T16:45:00Z", "expires_utc": "2026-12-14T17:15:00Z",
+        "order_type": "LIMIT", "limit_status": "PENDING", "intraday_flat": True,
+        "direction": "BUY", "entry": 2650.0, "stop_loss": 2640.0, "take_profit": 2670.0,
+        "rr_ratio": 2.0, "auto_outcome": "OPEN", "spread_pips": 0.10,
+    }
+    bars = pd.DataFrame(
+        {
+            "open":  [2651.2, 2650.8, 2654.0, 2650.5, 2653.0],
+            "high":  [2651.5, 2652.0, 2656.5, 2652.0, 2653.5],
+            "low":   [2649.8, 2650.2, 2651.0, 2649.7, 2652.5],
+            "close": [2650.8, 2651.8, 2656.1, 2651.5, 2653.1],
+        },
+        index=pd.to_datetime([
+            "2026-12-14T12:05:00",  # fills sig_tp (2649.8 + 0.10 <= 2650.0); misses sig_exp (2645)
+            "2026-12-14T12:15:00",
+            "2026-12-14T12:35:00",  # TP hit for sig_tp AND >= expires_utc for sig_exp
+            "2026-12-14T16:50:00",  # fills sig_flat
+            "2026-12-14T20:25:00",  # 23:55 Tehran -> TIME_EXIT at open 2653.0
+        ]),
+    )
+    events = _evaluate_open_signals([sig_tp, sig_exp, sig_flat], bars, active_symbol="XAU/USD")
+    ev_types = [(e["signal"]["id"], e["type"]) for e in events]
+    assert sig_tp["limit_status"] == "FILLED" and sig_tp["auto_outcome"] == "TP_HIT"
+    assert sig_exp["limit_status"] == "EXPIRED" and sig_exp["auto_outcome"] == "EXPIRED"
+    assert sig_flat["auto_outcome"] == "TIME_EXIT" and sig_flat["exit_price"] == 2653.0
+    assert ("xau_tp", "LIMIT_FILLED") in ev_types and ("xau_tp", "TP_HIT") in ev_types
+    assert ("xau_exp", "LIMIT_EXPIRED") in ev_types
+    assert ("xau_flat", "TIME_EXIT") in ev_types
+
+
+def test_gold_pb_scan_runner_blocks_spread_suppresses_be1r_and_persists_mongo(monkeypatch, tmp_path):
+    import strategies.scan_runner as scan_runner
+    import data.dashboard_export as dashboard_export
+
+    state_file = tmp_path / "state_xauusd.json"
+    hist_file = tmp_path / "xauusd_history.json"
+    out_file = tmp_path / "dashboard_data.json"
+    dash_hist = tmp_path / "dashboard_history.json"
+    saved_mongo = {}
+
+    monkeypatch.setattr(scan_runner, "ENABLE_GOLD_PB_SIGNALS", True)
+    monkeypatch.setattr(scan_runner, "GOLD_PB_STATE_FILE", str(state_file))
+    monkeypatch.setattr(scan_runner, "GOLD_PB_HISTORY_FILE", str(hist_file))
+    monkeypatch.setattr(scan_runner, "is_mongo_enabled", lambda: True)
+    monkeypatch.setattr(scan_runner, "mongo_load_collection", lambda coll, max_docs=200: list(saved_mongo.get(coll, [])))
+    monkeypatch.setattr(scan_runner, "mongo_save_collection", lambda coll, items: saved_mongo.__setitem__(coll, list(items)) or True)
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(dash_hist))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", out_file)
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: False)
+    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
+
+    now_utc = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    open_1h = now_utc.replace(tzinfo=None).replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    idx1h = pd.date_range(end=open_1h + timedelta(hours=1), periods=220, freq="1h")
+    c_1h = pd.Series([2580.0 + 0.35 * i for i in range(220)], index=idx1h)
+    df1h = pd.DataFrame(
+        {"open": c_1h - 0.2, "high": c_1h + 0.8, "low": c_1h - 0.5, "close": c_1h, "volume": 1000.0},
+        index=idx1h,
+    )
+    eur_c = pd.Series([1.070 + 0.0001 * i for i in range(220)], index=idx1h)
+    eur1h = pd.DataFrame(
+        {"open": eur_c - 0.0001, "high": eur_c + 0.0003, "low": eur_c - 0.0002, "close": eur_c, "volume": 500.0},
+        index=idx1h,
+    )
+
+    open_15 = now_utc.replace(tzinfo=None) - timedelta(minutes=15)
+    idx15 = pd.date_range(end=open_15 + timedelta(minutes=15), periods=120, freq="15min")
+    # Climb steadily so VWAP stays below close, then iloc[-2] dips into EMA20 & closes higher
+    c_15 = [2630.0 + 0.22 * i for i in range(120)]
+    h_15 = [c + 0.6 for c in c_15]
+    l_15 = [c - 0.6 for c in c_15]
+    c_15[-2] = c_15[-3] + 1.0
+    h_15[-2] = c_15[-2] + 0.4
+    l_15[-2] = c_15[-3] - 3.0  # sweeps down cleanly through EMA20 (~2654) while risk remains inside [0.5*ATR, 1.6*ATR]
+    df15 = pd.DataFrame(
+        {"open": c_15, "high": h_15, "low": l_15, "close": c_15, "volume": 400.0},
+        index=idx15,
+    )
+
+    live_px = float(c_15[-2])
+    df5 = pd.DataFrame(
+        {"open": [live_px - 0.2], "high": [live_px + 0.3], "low": [live_px - 0.3], "close": [live_px], "volume": [100]},
+        index=pd.to_datetime(["2026-12-14T11:55:00"]),
+    )
+    monkeypatch.setattr(scan_runner, "get_gold_15m", lambda: df15)
+    monkeypatch.setattr(scan_runner, "get_gold_1h", lambda: df1h)
+    monkeypatch.setattr(scan_runner, "get_gold_5m", lambda limit=400: df5)
+    monkeypatch.setattr(scan_runner, "get_eurusd_1h", lambda: eur1h)
+
+    sent = []
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_scan_inline_keyboard.return_value = {}
+    bot.get_main_keyboard.return_value = {}
+    bot.send_message.side_effect = lambda msg, **kw: sent.append(msg) or True
+
+    # 1) High Gold spread ($1.20 > $0.60) must block entry
+    monkeypatch.setattr(scan_runner, "get_gold_price", lambda: {"price": live_px, "bid": live_px - 0.6, "ask": live_px + 0.6, "change_24h": 0.2, "source": "OANDA:XAUUSD"})
+    scan_runner.run_gold_pb_scan(bot, is_manual=False, now=now_utc)
+    assert sent == []
+
+    # 2) Tight spread ($0.15) emits BUY LIMIT order and persists xauusd_signals
+    monkeypatch.setattr(scan_runner, "get_gold_price", lambda: {"price": live_px, "bid": live_px - 0.08, "ask": live_px + 0.07, "change_24h": 0.2, "source": "OANDA:XAUUSD"})
+    scan_runner.run_gold_pb_scan(bot, is_manual=False, now=now_utc)
+    assert len(sent) == 1
+    assert "BUY LIMIT" in sent[0] and "30 دقیقه" in sent[0]
+    assert len(saved_mongo.get("xauusd_signals", [])) == 1
+    dash = json.loads(out_file.read_text(encoding="utf-8"))
+    assert dash["xauusd_market"]["symbol"] == "XAU/USD"
+    emitted = dash["xauusd_signals"][0]
+    assert emitted["order_type"] == "LIMIT"
+    lim_px = float(emitted["entry"])
+    sl_px = float(emitted["stop_loss"])
+    risk_1r = lim_px - sl_px
+
+    # 3) Next scan hits fill + +1R move (below TP): LIMIT_FILLED alerts, BREAKEVEN_1R is suppressed!
+    sent.clear()
+    df5_next = pd.DataFrame(
+        {
+            "open":  [lim_px + 0.6, lim_px + 0.1, lim_px + 1.1 * risk_1r],
+            "high":  [lim_px + 0.8, lim_px + 1.2 * risk_1r, lim_px + 1.3 * risk_1r],
+            "low":   [lim_px - 0.3, lim_px + 0.05, lim_px + 0.9 * risk_1r],
+            "close": [lim_px + 0.1, lim_px + 1.1 * risk_1r, lim_px + 1.2 * risk_1r],
+            "volume": [100, 100, 100],
+        },
+        index=pd.to_datetime(["2026-12-14T12:05:00", "2026-12-14T12:10:00", "2026-12-14T12:15:00"]),
+    )
+    monkeypatch.setattr(scan_runner, "get_gold_5m", lambda limit=400: df5_next)
+    scan_runner.run_gold_pb_scan(bot, is_manual=False, now=now_utc + timedelta(minutes=15))
+    assert any("فعال شد" in m for m in sent)
+    assert not any("Break Even" in m or "ریسک‌فری" in m for m in sent)
+
+
+def test_gold_weekly_report_excludes_expired_and_calculates_time_exit_lot_pnl():
+    from strategies.weekly_report import compute_weekly_stats
+
+    now_utc = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    signals = [
+        {
+            "id": "x1", "symbol": "XAU/USD", "timestamp_utc": "2026-12-15T12:00:00Z",
+            "direction": "BUY", "entry": 2650.0, "stop_loss": 2647.0, "take_profit": 2656.0,
+            "rr_ratio": 2.0, "commission_pips": 0.07, "auto_outcome": "TP_HIT", "be_outcome": "TP_HIT",
+        },
+        {
+            "id": "x2", "symbol": "XAU/USD", "timestamp_utc": "2026-12-15T14:00:00Z",
+            "direction": "BUY", "entry": 2650.0, "stop_loss": 2646.0, "take_profit": 2658.0,
+            "rr_ratio": 2.0, "commission_pips": 0.07, "auto_outcome": "EXPIRED", "be_outcome": "EXPIRED",
+        },
+        {
+            "id": "x3", "symbol": "XAU/USD", "timestamp_utc": "2026-12-16T08:00:00Z",
+            "direction": "SELL", "entry": 2660.0, "stop_loss": 2664.0, "take_profit": 2652.0,
+            "rr_ratio": 2.0, "commission_pips": 0.07, "auto_outcome": "TIME_EXIT", "exit_price": 2658.0,
+        },
+    ]
+    st = compute_weekly_stats(signals, symbol="XAU/USD", now_utc=now_utc, use_be_outcome=False, commission_pips=0.07)
+    assert st["expired_count"] == 1
+    assert st["total"] == 2 and st["tp_count"] == 2 and st["sl_count"] == 0
+    # x1: ($6.00 - $0.07) = $5.93; x3: ($2.00 - $0.07) = $1.93 => $7.86 at 0.01 lot ($100 * 0.01 = $1/$1 move)
+    assert st["lot_breakdown"][0]["net_usd"] == pytest.approx(7.86, abs=0.01)

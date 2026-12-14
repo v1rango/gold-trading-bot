@@ -12,7 +12,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from config import EURUSD_COMMISSION_PIPS, GBPUSD_COMMISSION_PIPS, START_HOUR, TIMEZONE
+from config import (
+    ENABLE_GOLD_PB_SIGNALS,
+    ENABLE_GOLD_SIGNALS,
+    EURUSD_COMMISSION_PIPS,
+    GBPUSD_COMMISSION_PIPS,
+    GOLD_PB_COMMISSION_USD,
+    START_HOUR,
+    TIMEZONE,
+)
 from data.dashboard_export import _evaluate_open_signals, _load_history, _save_history
 
 logger = logging.getLogger(__name__)
@@ -35,6 +43,8 @@ def _default_comm_for_symbol(sym: str) -> float:
         return EURUSD_COMMISSION_PIPS
     if norm == "BTCUSD":
         return 10.0
+    if norm == "XAU/USD":
+        return GOLD_PB_COMMISSION_USD
     return 0.0
 
 
@@ -121,6 +131,7 @@ def _compute_period_stats(
     """
     target_sym = _norm_report_symbol(symbol)
     period_sigs: List[dict] = []
+    expired_count = 0
     for s in signals:
         if filter_by_symbol and _norm_report_symbol(s.get("symbol", "XAU/USD")) != target_sym:
             continue
@@ -128,6 +139,9 @@ def _compute_period_stats(
         if sig_dt is None:
             continue
         if start_utc <= sig_dt <= end_utc:
+            if s.get("auto_outcome") == "EXPIRED":
+                expired_count += 1
+                continue
             period_sigs.append(s)
 
     tp_count = 0
@@ -189,6 +203,22 @@ def _compute_period_stats(
             gross_loss_pips += sl_pips
             total_comm_pips += sig_comm
             net_r -= (1.0 + comm_r)
+        elif out == "TIME_EXIT":
+            exit_px = float(s.get("exit_price", entry))
+            direction = str(s.get("direction", "BUY")).upper()
+            raw_pips = ((entry - exit_px) if direction == "SELL" else (exit_px - entry)) / pip_size
+            pips = raw_pips - sig_comm
+            c_u = sig_comm
+            total_comm_pips += sig_comm
+            if pips >= 0:
+                tp_count += 1
+                gp_u = max(0.0, raw_pips)
+                gross_profit_pips += gp_u
+            else:
+                sl_count += 1
+                gl_u = max(0.0, -raw_pips)
+                gross_loss_pips += gl_u
+            net_r += (raw_pips / sl_pips if sl_pips > 0 else 0.0) - comm_r
         elif out == "BE_HIT":
             be_count += 1
             pips = -sig_comm
@@ -242,6 +272,7 @@ def _compute_period_stats(
         "sl_count": sl_count,
         "be_count": be_count,
         "open_count": open_count,
+        "expired_count": expired_count,
         "unknown_count": be_count + open_count,
         "raw_tp_count": raw_tp_count,
         "raw_sl_count": raw_sl_count,
@@ -319,6 +350,8 @@ def _history_key_for_symbol(symbol: str) -> str:
         return "gbpusd_signals"
     if norm == "BTCUSD":
         return "btcusd_signals"
+    if norm == "XAU/USD" and ENABLE_GOLD_PB_SIGNALS and not ENABLE_GOLD_SIGNALS:
+        return "xauusd_signals"
     if norm == "AI":
         return "ai_signals"
     return "signals"
@@ -345,7 +378,7 @@ def generate_live_daily_stats(
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
     norm = _norm_report_symbol(symbol)
     comm = _default_comm_for_symbol(norm)
-    use_be = norm != "BTCUSD"
+    use_be = norm not in ("BTCUSD", "XAU/USD")
     return compute_daily_stats(signals, symbol=norm, now=now, use_be_outcome=use_be, commission_pips=comm)
 
 
@@ -358,7 +391,7 @@ def generate_live_weekly_stats(
     signals = _refresh_history_signals(symbol=symbol, df5m=df5m)
     norm = _norm_report_symbol(symbol)
     comm = _default_comm_for_symbol(norm)
-    use_be = norm != "BTCUSD"
+    use_be = norm not in ("BTCUSD", "XAU/USD")
     return compute_weekly_stats(signals, symbol=norm, now_utc=now_utc, use_be_outcome=use_be, commission_pips=comm)
 
 

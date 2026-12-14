@@ -20,6 +20,7 @@ from config import (
     ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
+    ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     GEMINI_API_KEY,
     EURUSD_DAILY_MAX_LOSS_R,
@@ -39,6 +40,16 @@ from config import (
     GBPUSD_PIP,
     GBPUSD_STATE_FILE,
     GBPUSD_STRATEGY_NAME,
+    GOLD_PB_COMMISSION_USD,
+    GOLD_PB_DAILY_MAX_LOSS_R,
+    GOLD_PB_DECIMALS,
+    GOLD_PB_HISTORY_FILE,
+    GOLD_PB_MAX_SPREAD_USD,
+    GOLD_PB_MAX_WAIT_MIN,
+    GOLD_PB_NEWS_AFTER_MIN,
+    GOLD_PB_NEWS_BEFORE_MIN,
+    GOLD_PB_STATE_FILE,
+    GOLD_PB_STRATEGY_NAME,
     TIMEZONE,
 )
 from data.eurusd import (
@@ -91,11 +102,17 @@ from strategies.ai_price_action import (
     validate_decisions_with_reasons,
 )
 from strategies.btc_sweep_engine import BTC_SWEEP_STRATEGY_NAME, scan_btc_sweep_engine
+from strategies.gold_pb_engine import (
+    can_send_gold_pb_signal,
+    record_gold_pb_signal,
+    scan_gold_pb_engine,
+)
 from data.dashboard_export import (
     _evaluate_open_signals,
     _load_history,
     export_btcusd_dashboard_snapshot,
     export_dashboard_snapshot,
+    export_xauusd_dashboard_snapshot,
     get_economic_calendar,
 )
 from data.mongo_store import (
@@ -1128,3 +1145,207 @@ def run_btc_sweep_scan(
         )
     elif not sent_any:
         logger.info(f"BTC sweep scan finished silently | {reason}")
+
+
+def run_gold_pb_scan(
+    bot: TelegramBot,
+    is_manual: bool = False,
+    target_chat_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+    notify_manual_status: bool = False,
+) -> None:
+    """
+    Fetch XAU/USD (1H/15M/5M) + EUR/USD (1H) and run Phase-2 verified PB_LIMIT_EUR25.
+    Tracks Limit PENDING -> FILLED / EXPIRED + 23:55 Tehran intraday flat in xauusd_signals.
+    """
+    df1h = calculate_indicators(get_gold_1h())
+    df15m = calculate_indicators(get_gold_15m())
+    df5m = get_gold_5m(limit=400)
+    price = get_gold_price()
+
+    now_utc = (
+        now.astimezone(timezone.utc)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=timezone.utc) if now is not None else None)
+    )
+    ref_utc = now_utc or datetime.now(timezone.utc)
+
+    try:
+        news_items = get_economic_calendar()
+    except Exception:
+        news_items = []
+    risk_info = assess_market_risk(
+        price,
+        news_items,
+        now_utc=now_utc,
+        news_window_before_min=GOLD_PB_NEWS_BEFORE_MIN,
+        news_window_after_min=GOLD_PB_NEWS_AFTER_MIN,
+        max_spread_alert=GOLD_PB_MAX_SPREAD_USD,
+        pip_size=1.0,
+        spread_digits=2,
+        currencies=("USD",),
+        block_on_warning=True,
+    )
+
+    htf_bias = "NEUTRAL"
+    htf_text = f"{GOLD_PB_STRATEGY_NAME} (RR 1:2)"
+    if not ENABLE_GOLD_PB_SIGNALS:
+        candidates, reason = [], "سیگنال‌دهی طلا (PB_LIMIT_EUR25) غیرفعال است"
+    elif risk_info.get("blocked"):
+        candidates, reason = [], f"ورود مسدود شد: {risk_info['block_reason']}"
+        logger.info(f"Gold PB blocked by risk guard: {risk_info['block_reason']}")
+    else:
+        try:
+            eur_df1h = calculate_indicators(get_eurusd_1h())
+        except Exception as eur_exc:
+            logger.warning(f"Gold PB EUR/USD 1H fetch warning: {eur_exc}")
+            eur_df1h = None
+        candidates, htf_text, reason = scan_gold_pb_engine(
+            df15m=df15m,
+            df1h=df1h,
+            eur_df1h=eur_df1h,
+            live_price=float(price["price"]),
+            now_utc=now_utc,
+        )
+        if candidates:
+            htf_bias = "BULLISH" if candidates[0].direction == "BUY" else "BEARISH"
+        elif "صعودی" in htf_text:
+            htf_bias = "BULLISH"
+        elif "نزولی" in htf_text:
+            htf_bias = "BEARISH"
+
+    lifecycle_events: list = []
+    sent_any = False
+    with _STATE_LOCK:
+        state = load_state(GOLD_PB_STATE_FILE)
+        history = _load_collection_with_mongo(GOLD_PB_HISTORY_FILE, "xauusd_signals")
+        if history:
+            try:
+                lifecycle_events = _evaluate_open_signals(history, df5m, active_symbol="XAU/USD")
+            except Exception as e:
+                logger.warning(f"Gold PB evaluate warning: {e}")
+
+        has_open = any(r.get("auto_outcome", "OPEN") == "OPEN" for r in history)
+        daily_blocked = False
+        try:
+            guard = assess_eurusd_portfolio_guard(
+                history,
+                now_utc=now_utc,
+                max_same_dir_open=1,
+                max_daily_loss_r=GOLD_PB_DAILY_MAX_LOSS_R,
+                symbol="XAU/USD",
+                commission_pips=GOLD_PB_COMMISSION_USD,
+                pip_size=1.0,
+            )
+            daily_blocked = bool(guard.get("daily_loss_blocked"))
+            if not is_manual and daily_blocked:
+                candidates = []
+                reason = (
+                    f"سقف ضرر روزانه طلا ({guard['daily_net_r']:+.2f}R <= -{GOLD_PB_DAILY_MAX_LOSS_R:.1f}R) فعال شد"
+                )
+        except Exception as e:
+            logger.warning(f"Gold PB guard check warning (non-fatal): {e}")
+
+        new_records: list = []
+        for sig in candidates:
+            same_bar = bool(sig.candle_ts and state.get("last_engine_bar", {}).get(sig.strategy_name) == sig.candle_ts)
+            if is_manual:
+                allowed = not same_bar
+                skip_msg = f"تکراری برای کندل {sig.candle_ts}" if same_bar else ""
+            elif has_open:
+                allowed, skip_msg = False, "یک پوزیشن/سفارش لیمیت باز طلا فعال است"
+            else:
+                allowed, skip_msg = can_send_gold_pb_signal(sig, state, now_utc=now_utc)
+
+            if not allowed:
+                if is_manual:
+                    preview = "📋 پیش‌نمایش اسکن دستی (قبلاً ثبت شده)\n━━━━━━━━━━━━━━\n" + format_signal(sig, price, risk_info=risk_info)
+                    bot.send_message(preview, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
+                    sent_any = True
+                    break
+                logger.info(f"Skipped XAU/USD {sig.direction}: {skip_msg}")
+                continue
+
+            next_num = int(state.get("last_signal_num", 0)) + 1
+            sig.signal_num = next_num
+            msg = format_signal(sig, price, risk_info=risk_info)
+            if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id if is_manual else None):
+                state["last_signal_num"] = next_num
+                record_gold_pb_signal(sig, state, now_utc=now_utc)
+                ts_iso = ref_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                exp_iso = (ref_utc + timedelta(minutes=GOLD_PB_MAX_WAIT_MIN)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                spread_usd = round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])), 2)
+                rec = {
+                    "id": hashlib.sha1(f"XAU/USD|{sig.candle_ts}|{sig.direction}|{sig.entry}".encode()).hexdigest()[:12],
+                    "symbol": "XAU/USD",
+                    "decimals": GOLD_PB_DECIMALS,
+                    "signal_num": next_num,
+                    "timestamp_utc": ts_iso,
+                    "timestamp_tehran": ref_utc.astimezone(TIMEZONE).strftime("%Y-%m-%d %H:%M"),
+                    "strategy_name": sig.strategy_name,
+                    "timeframe": sig.timeframe,
+                    "order_type": "LIMIT",
+                    "limit_status": "PENDING",
+                    "expires_utc": exp_iso,
+                    "intraday_flat": True,
+                    "direction": sig.direction,
+                    "entry": sig.entry,
+                    "stop_loss": sig.stop_loss,
+                    "take_profit": sig.take_profit,
+                    "rr_ratio": sig.rr_ratio,
+                    "win_probability": sig.win_probability,
+                    "commission_pips": GOLD_PB_COMMISSION_USD,
+                    "reasons": [f"{c.name}: {c.detail}" for c in sig.checks if c.passed],
+                    "auto_outcome": "OPEN",
+                    "spread_pips": spread_usd,
+                }
+                history.insert(0, rec)
+                new_records.append(rec)
+                has_open = True
+                sent_any = True
+                logger.info(
+                    f"XAU/USD Limit Signal triggered: #{next_num} {sig.direction} LIMIT={sig.entry} "
+                    f"TP={sig.take_profit} SL={sig.stop_loss}"
+                )
+                break
+
+        save_state(state, GOLD_PB_STATE_FILE)
+        _save_collection_with_mongo(GOLD_PB_HISTORY_FILE, "xauusd_signals", history)
+        try:
+            export_xauusd_dashboard_snapshot(
+                price=price,
+                df1h=df1h,
+                df15m=df15m,
+                df5m=df5m,
+                xau_signals=history,
+                htf_bias=htf_bias,
+                htf_text=htf_text,
+                reason=reason,
+                risk_info=risk_info,
+            )
+        except Exception as e:
+            logger.warning(f"XAU/USD dashboard export warning (non-fatal): {e}")
+
+    # Do NOT send BE@1R alerts for Gold PB_LIMIT_EUR25 (backtest has no SL-to-BE move)
+    alert_events = [ev for ev in lifecycle_events if ev.get("type") != "BREAKEVEN_1R"]
+    if sent_any or alert_events:
+        mark_trade_event_flag()
+
+    for ev in alert_events:
+        try:
+            bot.send_message(format_lifecycle_event(ev), reply_markup=bot.get_main_keyboard())
+        except Exception as e:
+            logger.warning(f"XAU/USD lifecycle alert warning: {e}")
+
+    if not sent_any and is_manual and notify_manual_status:
+        bot.send_message(
+            format_manual_status(
+                price, df1h.iloc[-1], reason, htf_bias=htf_text,
+                symbol="XAU/USD", decimals=GOLD_PB_DECIMALS,
+                engine_note=f"بخش مجزا: {GOLD_PB_STRATEGY_NAME} (15M Limit | 07-09 & 11-17 UTC | RR 1:2)",
+            ),
+            reply_markup=bot.get_scan_inline_keyboard(),
+            chat_id=target_chat_id,
+        )
+    elif not sent_any:
+        logger.info(f"XAU/USD PB_LIMIT_EUR25 scan finished silently | {htf_text} | {reason}")

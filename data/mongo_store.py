@@ -280,6 +280,12 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
             .sort([("timestamp_utc", -1), ("signal_num", -1)])
             .limit(max_signals)
         )
+        xau_docs = list(
+            db["xauusd_signals"]
+            .find({}, {"_id": 0})
+            .sort([("timestamp_utc", -1), ("signal_num", -1)])
+            .limit(max_signals)
+        )
         ai_docs = list(
             db["ai_signals"]
             .find({}, {"_id": 0})
@@ -287,12 +293,13 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
             .limit(max_signals)
         )
         meta = db["dashboard_meta"].find_one({"_id": "latest"}) or {}
-        if not sig_docs and not gbp_docs and not btc_docs and not ai_docs and not meta:
+        if not sig_docs and not gbp_docs and not btc_docs and not xau_docs and not ai_docs and not meta:
             return None
         return {
             "signals": sig_docs,
             "gbpusd_signals": gbp_docs,
             "btcusd_signals": btc_docs,
+            "xauusd_signals": xau_docs,
             "ai_signals": ai_docs,
             "news": meta.get("news", []) if isinstance(meta.get("news"), list) else [],
             "news_updated_utc": meta.get("news_updated_utc", ""),
@@ -300,6 +307,7 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
             "market": meta.get("market", {}) if isinstance(meta.get("market"), dict) else {},
             "gbpusd_market": meta.get("gbpusd_market", {}) if isinstance(meta.get("gbpusd_market"), dict) else {},
             "btcusd_market": meta.get("btcusd_market", {}) if isinstance(meta.get("btcusd_market"), dict) else {},
+            "xauusd_market": meta.get("xauusd_market", {}) if isinstance(meta.get("xauusd_market"), dict) else {},
             "ai_status": meta.get("ai_status", {}) if isinstance(meta.get("ai_status"), dict) else {},
         }
     except Exception as e:
@@ -317,6 +325,8 @@ def mongo_save_history(history: Dict[str, Any]) -> bool:
         _upsert_collection(db, "gbpusd_signals", history.get("gbpusd_signals", []) or [])
         if history.get("btcusd_signals"):
             _upsert_collection(db, "btcusd_signals", history.get("btcusd_signals", []) or [])
+        if history.get("xauusd_signals"):
+            _upsert_collection(db, "xauusd_signals", history.get("xauusd_signals", []) or [])
         if history.get("ai_signals"):
             _upsert_collection(db, "ai_signals", history.get("ai_signals", []) or [])
 
@@ -331,6 +341,8 @@ def mongo_save_history(history: Dict[str, Any]) -> bool:
         }
         if history.get("btcusd_market"):
             meta_set["btcusd_market"] = history["btcusd_market"]
+        if history.get("xauusd_market"):
+            meta_set["xauusd_market"] = history["xauusd_market"]
         db["dashboard_meta"].update_one(
             {"_id": "latest"},
             {"$set": meta_set},

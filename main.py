@@ -20,6 +20,7 @@ logger = logging.getLogger("main")
 from config import (
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
+    ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
@@ -33,7 +34,14 @@ from data.gbpusd import get_gbpusd_5m
 from data.gold import get_gold_5m, get_gold_price
 from data.news import fetch_news
 from strategies.multi_engine import load_state, save_state
-from strategies.scan_runner import run_ai_scan, run_btc_sweep_scan, run_eurusd_scan, run_gbpusd_scan, run_gold_scan
+from strategies.scan_runner import (
+    run_ai_scan,
+    run_btc_sweep_scan,
+    run_eurusd_scan,
+    run_gbpusd_scan,
+    run_gold_pb_scan,
+    run_gold_scan,
+)
 from strategies.weekly_report import (
     generate_live_daily_stats,
     generate_live_weekly_stats,
@@ -75,6 +83,11 @@ def scan_market(is_manual: bool = False, target_chat_id: str | None = None) -> N
             run_btc_sweep_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
         except Exception as btc_exc:
             logger.warning(f"BTC sweep scan warning (non-fatal): {btc_exc}")
+        if ENABLE_GOLD_PB_SIGNALS:
+            try:
+                run_gold_pb_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
+            except Exception as xau_exc:
+                logger.warning(f"Gold PB scan warning (non-fatal): {xau_exc}")
         if ENABLE_GOLD_SIGNALS:
             run_gold_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
     except Exception as exc:

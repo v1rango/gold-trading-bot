@@ -45,6 +45,8 @@ class TradingSignal:
     signal_num:      Optional[int] = None
     symbol:          str           = "XAU/USD"
     decimals:        int           = 2
+    order_type:      str           = "MARKET"   # 'MARKET' | 'LIMIT'
+    valid_minutes:   int           = 0          # >0 for LIMIT order expiration window
 
 
 # ─── individual checks (return Check objects) ─────────────────────────────────

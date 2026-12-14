@@ -53,7 +53,11 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
     is_fx = sym in ("EUR/USD", "GBP/USD") or decimals >= 4
 
     dir_emoji = "📈" if is_buy else "📉"
-    dir_text = "BUY | خرید" if is_buy else "SELL | فروش"
+    is_limit = str(getattr(sig, "order_type", "MARKET") or "MARKET").upper() == "LIMIT"
+    if is_limit:
+        dir_text = "BUY LIMIT | خرید لیمیت" if is_buy else "SELL LIMIT | فروش لیمیت"
+    else:
+        dir_text = "BUY | خرید" if is_buy else "SELL | فروش"
 
     entry = sig.entry
     tp = sig.take_profit
@@ -88,6 +92,10 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
         else "🚨 سیگنال معاملاتی جدید 🥶\n"
     )
 
+    valid_min = int(getattr(sig, "valid_minutes", 0) or 0)
+    entry_label = "🎯 سفارش لیمیت (ENTRY)" if is_limit else "🎯 نقطه ورود"
+    limit_line = f"\n⏳ اعتبار سفارش: {valid_min} دقیقه (فقط تا زمان اعتبار وارد شوید)" if (is_limit and valid_min > 0) else ""
+
     return (
         f"{header_line}"
         f"{_DIVIDER}\n"
@@ -95,13 +103,14 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
         f"{dir_emoji} جهت معامله: {dir_text}\n"
         f"{_DIVIDER}\n"
         f"💰 قیمت لحظه‌ای: {_format_price(float(market_price['price']), decimals, is_fx)}\n"
-        f"🎯 نقطه ورود: {_format_price(entry, decimals, is_fx)}\n"
+        f"{entry_label}: {_format_price(entry, decimals, is_fx)}\n"
         f"🏆 حد سود (TP): {_format_price(tp, decimals, is_fx)} ({tp_delta_str})\n"
         f"🛑 حد ضرر (SL): {_format_price(sl, decimals, is_fx)} ({sl_delta_str})\n"
         f"{_DIVIDER}\n"
         f"⚖️ ریسک به ریوارد: 1 : {sig.rr_ratio:.1f}\n"
         f"📊 احتمال موفقیت تخمینی: {sig.win_probability:.0f}%\n"
         f"🕒 زمان صدور: {_now()}"
+        f"{limit_line}"
         f"{warn_block}"
     )
 
@@ -279,6 +288,26 @@ def format_lifecycle_event(ev: dict) -> str:
         return (
             f"📊 {num_label} | {sym_label}\n"
             "استاپ خورد❌"
+        )
+
+    if ev_type == "LIMIT_FILLED":
+        e_str = _format_price(float(sig.get("entry", 0.0)), decimals, is_fx)
+        return (
+            f"📊 {num_label} | {sym_label}\n"
+            f"✅ سفارش لیمیت فعال شد (FILLED) روی {e_str}"
+        )
+
+    if ev_type == "LIMIT_EXPIRED":
+        return (
+            f"📊 {num_label} | {sym_label}\n"
+            "⌛ سفارش لیمیت بدون پرشدن منقضی شد (لغو کنید)"
+        )
+
+    if ev_type == "TIME_EXIT":
+        ex_str = _format_price(float(sig.get("exit_price", sig.get("entry", 0.0))), decimals, is_fx)
+        return (
+            f"📊 {num_label} | {sym_label}\n"
+            f"⏱ خروج پایان روز معامله (23:55 تهران) روی {ex_str}"
         )
 
     entry = float(sig.get("entry", 0.0))

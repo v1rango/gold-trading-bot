@@ -201,13 +201,23 @@ def _get_tv_ws_quote() -> Optional[Dict]:
         if q and q.get("lp"):
             price = float(q["lp"])
             chp = float(q.get("chp", 0.0))
-            return {
+            res = {
                 "price": round(price, 2),
                 "change_24h": round(chp, 2),
-                "bid": round(float(q.get("bid", price)), 2),
-                "ask": round(float(q.get("ask", price)), 2),
                 "source": q.get("original_name", "OANDA:XAUUSD"),
             }
+            bid_raw, ask_raw = q.get("bid"), q.get("ask")
+            if bid_raw not in (None, "") and ask_raw not in (None, ""):
+                try:
+                    bid, ask = float(bid_raw), float(ask_raw)
+                    if bid > 0 and ask > 0:
+                        if ask < bid:
+                            bid, ask = ask, bid
+                        res["bid"] = round(bid, 2)
+                        res["ask"] = round(ask, 2)
+                except (TypeError, ValueError):
+                    pass
+            return res
     except Exception as e:
         logger.warning(f"TV WS quote failed: {e}")
     finally:
@@ -271,6 +281,11 @@ def get_gold_price() -> dict:
     # 1. TradingView real-time WebSocket (OANDA:XAUUSD)
     res = _get_tv_ws_quote()
     if res and res["price"] > 0:
+        if "bid" not in res or "ask" not in res:
+            res_sq = _get_swissquote_quote()
+            if res_sq and abs(res_sq["price"] - res["price"]) / res["price"] < 0.01:
+                res["bid"] = res_sq["bid"]
+                res["ask"] = res_sq["ask"]
         return res
 
     # 2. TradingView HTTP Scanner (includes 24h change)
@@ -290,9 +305,14 @@ def get_gold_price() -> dict:
         r = requests.get(INSTAFOREX_URL, timeout=5)
         r.raise_for_status()
         item = r.json()[0]
-        mid = (float(item["bid"]) + float(item["ask"])) / 2.0
+        bid, ask = float(item["bid"]), float(item["ask"])
+        if ask < bid:
+            bid, ask = ask, bid
+        mid = (bid + ask) / 2.0
         return {
             "price": round(mid, 2),
+            "bid": round(bid, 2),
+            "ask": round(ask, 2),
             "change_24h": round(float(item.get("change", 0.0)), 2),
             "source": "InstaForex XAUUSD",
         }

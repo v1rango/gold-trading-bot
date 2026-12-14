@@ -11,6 +11,8 @@ state_ai.json
 ai_history.json
 state_btc_sweep.json
 btc_sweep_history.json
+state_xauusd.json
+xauusd_history.json
 dashboard_history.json
 mt5_data/
 .DS_Store

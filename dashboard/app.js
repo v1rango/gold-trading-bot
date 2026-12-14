@@ -29,6 +29,20 @@ const INSTRUMENT_CONFIG = {
     calcLabel: "استاپ (pips)",
     isFx: true,
   },
+  "XAU/USD": {
+    symbol: "XAU/USD",
+    tvSymbol: "OANDA:XAUUSD",
+    tvScanUrl: "https://scanner.tradingview.com/cfd/scan",
+    decimals: 2,
+    pricePrefix: "$",
+    unitSize: 1.0,
+    unitLabel: "$",
+    usdPerUnitPerLot: 100,
+    defaultCommUnits: 0.07,
+    calcBadge: "$100 / $1",
+    calcLabel: "استاپ ($)",
+    isFx: false,
+  },
   US30: {
     symbol: "US30",
     tvSymbol: "OANDA:US30USD",
@@ -74,7 +88,7 @@ const INSTRUMENT_CONFIG = {
 };
 
 function getInstrumentConfig(sym = activeSymbol) {
-  const key = sym === "BTC/USD" ? "BTCUSD" : sym;
+  const key = sym === "BTC/USD" ? "BTCUSD" : (sym === "XAUUSD" ? "XAU/USD" : sym);
   return INSTRUMENT_CONFIG[key] || INSTRUMENT_CONFIG["EUR/USD"];
 }
 
@@ -91,6 +105,7 @@ function formatInstrumentPrice(val, decimals = 5, isFx = true, pricePrefix = "")
 function getActiveMarketSnapshot() {
   if (!dashboardData) return {};
   if (activeSymbol === "GBP/USD") return dashboardData.gbpusd_market || {};
+  if (activeSymbol === "XAU/USD") return dashboardData.xauusd_market || {};
   if (activeSymbol === "US30") return dashboardData.us30_market || {};
   if (activeSymbol === "BTCUSD") return dashboardData.btcusd_market || {};
   if (activeSymbol === "AI") {
@@ -125,6 +140,7 @@ function isRetiredSignalRecord(sig) {
 function getActiveSignals() {
   if (!dashboardData) return [];
   if (activeSymbol === "GBP/USD") return (dashboardData.gbpusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
+  if (activeSymbol === "XAU/USD") return (dashboardData.xauusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
   if (activeSymbol === "US30") return (dashboardData.us30_signals || []).filter((s) => !isRetiredSignalRecord(s));
   if (activeSymbol === "BTCUSD") return (dashboardData.btcusd_signals || []).filter((s) => !isRetiredSignalRecord(s));
   if (activeSymbol === "AI") return (dashboardData.ai_signals || []).filter((s) => !isRetiredSignalRecord(s));
@@ -464,6 +480,7 @@ function pulseAiForNewSignals(data) {
   const allSigs = [
     ...(data?.signals || []),
     ...(data?.gbpusd_signals || []),
+    ...(data?.xauusd_signals || []),
     ...(data?.us30_signals || []),
     ...(data?.btcusd_signals || []),
     ...(data?.ai_signals || []),
@@ -752,6 +769,9 @@ function computeAutoSignalTrade(sig, lotSize = selectedLot) {
   } else if (autoOut === "SL_HIT") {
     outcome = "SL";
     netUnits = -slUnits - commUnits;
+  } else if (autoOut === "EXPIRED") {
+    outcome = "EXPIRED";
+    netUnits = 0;
   } else if (autoOut === "TIME_EXIT") {
     const exitPx = Number(sig.exit_price ?? entry);
     const rawUnits = (direction === "SELL" ? entry - exitPx : exitPx - entry) / unitSize;
@@ -762,7 +782,7 @@ function computeAutoSignalTrade(sig, lotSize = selectedLot) {
     netUnits = -commUnits;
   }
 
-  const pnlUsd = outcome === "OPEN" ? 0 : netUnits * usdPerUnit;
+  const pnlUsd = (outcome === "OPEN" || outcome === "EXPIRED") ? 0 : netUnits * usdPerUnit;
   const numPrefix = sig.signal_num != null ? `#${sig.signal_num} ` : "";
 
   return {
@@ -841,7 +861,7 @@ function renderBotSignals(signals) {
   document.getElementById("signals-count-badge").textContent = String(signals.length);
 
   const visibleSignals = signals.filter((s) => {
-    const isClosed = s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT";
+    const isClosed = s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT" || s.auto_outcome === "EXPIRED";
     if (signalRailFilter === "OPEN") return !isClosed;
     if (signalRailFilter === "CLOSED") return isClosed;
     return true;
@@ -867,7 +887,7 @@ function renderBotSignals(signals) {
   el.innerHTML = visibleSignals
     .map((s, idx) => {
       const manualEntry = manualMap.get(s.id);
-      const isClosed = Boolean(manualEntry) || s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT";
+      const isClosed = Boolean(manualEntry) || s.auto_outcome === "TP_HIT" || s.auto_outcome === "SL_HIT" || s.auto_outcome === "TIME_EXIT" || s.auto_outcome === "EXPIRED";
       const isLatestActive = !isClosed && s.id === latestOpenId;
       const radarDot = !isClosed ? `<span class="radar-dot ${s.direction === "SELL" ? "bear" : ""}" aria-hidden="true"></span>` : "";
       const dirTag =
@@ -884,7 +904,10 @@ function renderBotSignals(signals) {
 
       let rowClass = isLatestActive ? "is-open is-latest-active" : "is-open";
       let statusTopTag = "";
-      let autoPill = `<span class="auto-pill open"><span class="pulse-dot soft"></span> در جریان (رصد خودکار)</span>`;
+      const isPendingLimit = s.order_type === "LIMIT" && (s.limit_status || "PENDING") === "PENDING" && s.auto_outcome === "OPEN";
+      let autoPill = isPendingLimit
+        ? `<span class="auto-pill open"><span class="pulse-dot soft"></span> سفارش لیمیت (در انتظار پرشدن)</span>`
+        : `<span class="auto-pill open"><span class="pulse-dot soft"></span> در جریان (رصد خودکار)</span>`;
       if (manualEntry) {
         const mPnl = Number(manualEntry.pnl) || 0;
         const isWinM = mPnl > 0 || manualEntry.outcome === "TP" || manualEntry.outcome === "MANUAL_PROFIT";
@@ -905,6 +928,10 @@ function renderBotSignals(signals) {
         statusTopTag = `<span class="tag tag-bear">استاپ خورد</span>`;
         const peakTxt = peakVal > 0 ? ` · اوج +${peakVal.toFixed(1)}${uLbl}` : "";
         autoPill = `<span class="auto-pill loss">🛑 سیگنال استاپ خورد · <span class="mono">${autoTrade.netPips.toFixed(1)}${uLbl} (${formatMoney(autoTrade.pnl)})</span>${escapeHtml(peakTxt)}</span>`;
+      } else if (s.auto_outcome === "EXPIRED") {
+        rowClass = "";
+        statusTopTag = `<span class="tag tag-muted">منقضی شده</span>`;
+        autoPill = `<span class="auto-pill be">⌛ سفارش لیمیت منقضی شد (بدون معامله)</span>`;
       } else if (s.auto_outcome === "TIME_EXIT") {
         const isPos = autoTrade.pnl >= 0;
         rowClass = isPos ? "is-win" : "is-loss";
@@ -1182,8 +1209,8 @@ function handleSignalQuickAction(sig, action) {
 // ─── Journal Analytics & Equity Curve ───────────────────────────────────────
 
 function computeJournalStats(journal) {
-  const closedTrades = journal.filter((t) => t.outcome !== "OPEN");
-  const openCount = journal.length - closedTrades.length;
+  const closedTrades = journal.filter((t) => t.outcome !== "OPEN" && t.outcome !== "EXPIRED");
+  const openCount = journal.filter((t) => t.outcome === "OPEN").length;
   const total = closedTrades.length;
   let wins = 0;
   let losses = 0;
@@ -1899,6 +1926,7 @@ function setupCommandPalette() {
   const commands = [
     { label: "تغییر نماد به EUR/USD", meta: "Symbol", kw: "eurusd یورو", run: () => selectActiveSymbol("EUR/USD") },
     { label: "تغییر نماد به GBP/USD (زن خیانتکار)", meta: "Symbol", kw: "gbpusd پوند", run: () => selectActiveSymbol("GBP/USD") },
+    { label: "تغییر نماد به XAU/USD (طلا)", meta: "Symbol", kw: "xauusd gold طلا", run: () => selectActiveSymbol("XAU/USD") },
     { label: "تغییر نماد به BTCUSD (بیت‌کوین)", meta: "Symbol", kw: "btcusd bitcoin بیتکوین", run: () => selectActiveSymbol("BTCUSD") },
     { label: "تغییر نماد به AI (تحلیل تستی گوگل)", meta: "AI", kw: "ai gemini جمینای هوش مصنوعی", run: () => selectActiveSymbol("AI") },
     { label: "تغییر نماد به US30 (آرشیو)", meta: "Symbol", kw: "us30 dow داوجونز", run: () => selectActiveSymbol("US30") },
