@@ -60,6 +60,8 @@ jobs:
             ai_history.json
             state_btc_sweep.json
             btc_sweep_history.json
+            state_xauusd.json
+            xauusd_history.json
             dashboard_history.json
           key: bot-state-${{ github.run_id }}
           restore-keys: |
@@ -103,6 +105,8 @@ jobs:
             ai_history.json
             state_btc_sweep.json
             btc_sweep_history.json
+            state_xauusd.json
+            xauusd_history.json
             dashboard_history.json
           key: bot-state-${{ github.run_id }}
 

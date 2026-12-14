@@ -65,7 +65,7 @@ jobs:
                   'signals': clean_sigs,
                   'news': h.get('news', []),
               }
-              for extra in ('gbpusd_market', 'gbpusd_signals', 'us30_market', 'us30_signals', 'btcusd_market', 'btcusd_signals'):
+              for extra in ('gbpusd_market', 'gbpusd_signals', 'xauusd_market', 'xauusd_signals', 'us30_market', 'us30_signals', 'btcusd_market', 'btcusd_signals', 'ai_signals', 'ai_status'):
                   if h.get(extra):
                       out[extra] = [s for s in h[extra] if _keep_sig(s)] if extra.endswith('_signals') else h[extra]
               p.parent.mkdir(parents=True, exist_ok=True)
