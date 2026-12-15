@@ -20,8 +20,10 @@ logger = logging.getLogger("main")
 from config import (
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
+    ENABLE_GOLD_MOM15_SIGNALS,
     ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
+    ENABLE_GOLD_SR_FLIP_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
     GBPUSD_STRATEGY_NAME,
@@ -83,7 +85,7 @@ def scan_market(is_manual: bool = False, target_chat_id: str | None = None) -> N
             run_btc_sweep_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
         except Exception as btc_exc:
             logger.warning(f"BTC sweep scan warning (non-fatal): {btc_exc}")
-        if ENABLE_GOLD_PB_SIGNALS:
+        if ENABLE_GOLD_PB_SIGNALS or ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS:
             try:
                 run_gold_pb_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
             except Exception as xau_exc:

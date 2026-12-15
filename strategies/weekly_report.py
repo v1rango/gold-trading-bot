@@ -13,8 +13,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
 from config import (
+    ENABLE_GOLD_MOM15_SIGNALS,
     ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
+    ENABLE_GOLD_SR_FLIP_SIGNALS,
     EURUSD_COMMISSION_PIPS,
     GBPUSD_COMMISSION_PIPS,
     GOLD_PB_COMMISSION_USD,
@@ -350,7 +352,7 @@ def _history_key_for_symbol(symbol: str) -> str:
         return "gbpusd_signals"
     if norm == "BTCUSD":
         return "btcusd_signals"
-    if norm == "XAU/USD" and ENABLE_GOLD_PB_SIGNALS and not ENABLE_GOLD_SIGNALS:
+    if norm == "XAU/USD" and (ENABLE_GOLD_PB_SIGNALS or ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS) and not ENABLE_GOLD_SIGNALS:
         return "xauusd_signals"
     if norm == "AI":
         return "ai_signals"

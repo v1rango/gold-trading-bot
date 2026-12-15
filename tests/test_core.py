@@ -3181,3 +3181,158 @@ def test_cloudflare_ai_batch_reasoning_and_gemini_fallback(monkeypatch, tmp_path
     scan_runner.run_ai_scan(bot, is_manual=False, now=now_utc)
     saved_state = json.loads((tmp_path / "state_ai.json").read_text(encoding="utf-8"))
     assert "[gemini]" in saved_state["last_status_detail"]
+
+
+def test_gold_sr_flip_1h_and_mom_15m_causal_engines():
+    from strategies.gold_sr_flip_engine import scan_gold_mom_15m, scan_gold_sr_flip_1h
+
+    now_utc = datetime(2026, 12, 15, 12, 10, tzinfo=timezone.utc)
+    # 4H bars: closed 4H bar at 08:00 (closes 12:00), plus forming 12:00 bar below EMA50 (must be ignored!)
+    idx4 = pd.date_range(end=datetime(2026, 12, 15, 12, 0), periods=70, freq="4h")
+    c4 = [2600.0 + 0.8 * i for i in range(70)]
+    c4[-1] = 2500.0  # forming 12:00 bar crashes below EMA50 — causal check must ignore this!
+    df4h = pd.DataFrame(
+        {
+            "open": [x - 1.0 for x in c4],
+            "high": [x + 2.0 for x in c4],
+            "low": [x - 2.0 for x in c4],
+            "close": c4,
+            "ema_50": [2615.0] * 70,
+        },
+        index=idx4,
+    )
+
+    # 1H bars: open_1h=11:00 (closed at 12:00), live bar=12:00
+    idx1 = pd.date_range(end=datetime(2026, 12, 15, 12, 0), periods=90, freq="1h")
+    c1 = [2620.0 + 0.1 * i for i in range(90)]
+    o1 = [x - 0.5 for x in c1]
+    h1 = [x + 1.0 for x in c1]
+    l1 = [x - 1.0 for x in c1]
+    # Construct a clear resistance pivot at index -15 (high=2632, confirmed at -10),
+    # broken above at -6 (close=2637 > zone_upper ~2633), then iloc[-2] pulls back into [2631..2633] and bounces
+    h1[-15] = 2632.0
+    c1[-15] = 2630.5
+    for k in range(-20, -10):
+        if k != -15:
+            h1[k] = min(h1[k], 2628.0)
+    # Breakout above 2632 + 0.25*ATR (~2632.7)
+    o1[-6], h1[-6], l1[-6], c1[-6] = 2629.0, 2638.0, 2628.5, 2637.0
+    for k in range(-5, -2):
+        o1[k], h1[k], l1[k], c1[k] = 2637.0, 2638.5, 2635.5, 2636.5
+    # Signal bar iloc[-2]: sweeps into zone ~2632, closes bullish at 2637.0 (> 2632.7 & > prev close 2636.5)
+    o1[-2], h1[-2], l1[-2], c1[-2] = 2635.5, 2637.5, 2631.8, 2637.0
+    df1h = pd.DataFrame(
+        {
+            "open": o1, "high": h1, "low": l1, "close": c1,
+            "atr": [3.0] * 90, "adx": [24.0] * 90, "ema_50": [2625.0] * 90,
+        },
+        index=idx1,
+    )
+    sr_sigs, sr_reason = scan_gold_sr_flip_1h(
+        df1h, df4h, live_price=2637.1, now_utc=now_utc, bid_price=2637.0, ask_price=2637.2
+    )
+    assert len(sr_sigs) == 1, sr_reason
+    assert sr_sigs[0].direction == "BUY"
+    assert sr_sigs[0].rr_ratio == 3.0
+    assert sr_sigs[0].order_type == "MARKET"
+    assert sr_sigs[0].entry == 2637.2
+
+    # Candidate #2 (15m): open=11:45 (closed at 12:00), live bar=12:00
+    idx15 = pd.date_range(end=datetime(2026, 12, 15, 12, 0), periods=80, freq="15min")
+    c15 = [2634.0] * 80
+    o15 = [2633.5] * 80
+    h15 = [2635.0] * 80
+    l15 = [2633.0] * 80
+    o15[-2], h15[-2], l15[-2], c15[-2] = 2633.0, 2637.0, 2631.5, 2636.5
+    df15 = pd.DataFrame(
+        {
+            "open": o15, "high": h15, "low": l15, "close": c15,
+            "ema_20": [2632.0] * 80, "ema_50": [2628.0] * 80, "vwap": [2629.0] * 80,
+            "atr": [4.0] * 80, "adx": [23.0] * 80,
+        },
+        index=idx15,
+    )
+    m15_sigs, m15_reason = scan_gold_mom_15m(
+        df15, df4h, live_price=2636.6, now_utc=now_utc, bid_price=2636.5, ask_price=2636.7, spread_usd=0.20
+    )
+    assert len(m15_sigs) == 1, m15_reason
+    assert m15_sigs[0].direction == "BUY"
+    assert m15_sigs[0].rr_ratio == 2.5
+    assert m15_sigs[0].order_type == "MARKET"
+
+    # ADX < 20 must veto Candidate #2
+    df15_weak = df15.copy()
+    df15_weak["adx"] = 18.0
+    m15_veto, _ = scan_gold_mom_15m(df15_weak, df4h, live_price=2636.6, now_utc=now_utc)
+    assert m15_veto == []
+
+
+def test_run_gold_pb_scan_runs_both_new_engines_independently(monkeypatch, tmp_path):
+    import strategies.scan_runner as scan_runner
+    import data.dashboard_export as dashboard_export
+    from strategies.signals import TradingSignal
+
+    monkeypatch.setattr(scan_runner, "ENABLE_GOLD_PB_SIGNALS", False)
+    monkeypatch.setattr(scan_runner, "ENABLE_GOLD_SR_FLIP_SIGNALS", True)
+    monkeypatch.setattr(scan_runner, "ENABLE_GOLD_MOM15_SIGNALS", True)
+    monkeypatch.setattr(scan_runner, "GOLD_PB_STATE_FILE", str(tmp_path / "state_xauusd.json"))
+    monkeypatch.setattr(scan_runner, "GOLD_PB_HISTORY_FILE", str(tmp_path / "xauusd_history.json"))
+    monkeypatch.setattr(scan_runner, "is_mongo_enabled", lambda: False)
+    monkeypatch.setattr(dashboard_export, "HISTORY_FILE", str(tmp_path / "dash_hist.json"))
+    monkeypatch.setattr(dashboard_export, "OUTPUT_JSON_PATH", tmp_path / "dash.json")
+    monkeypatch.setattr(dashboard_export, "is_mongo_enabled", lambda: False)
+    monkeypatch.setattr(scan_runner, "get_economic_calendar", lambda: [])
+
+    now_utc = datetime(2026, 12, 15, 12, 5, tzinfo=timezone.utc)
+    dummy_df = pd.DataFrame(
+        {"open": [2635.0], "high": [2637.0], "low": [2634.0], "close": [2636.0], "volume": [100.0]},
+        index=pd.to_datetime(["2026-12-15T12:00:00"]),
+    )
+    monkeypatch.setattr(scan_runner, "calculate_indicators", lambda d: d)
+    monkeypatch.setattr(scan_runner, "get_gold_1h", lambda: dummy_df)
+    monkeypatch.setattr(scan_runner, "get_gold_15m", lambda: dummy_df)
+    monkeypatch.setattr(scan_runner, "get_gold_4h", lambda: dummy_df)
+    monkeypatch.setattr(scan_runner, "get_gold_5m", lambda limit=400: dummy_df)
+    monkeypatch.setattr(scan_runner, "get_gold_price", lambda: {"price": 2636.0, "bid": 2635.9, "ask": 2636.1, "change_24h": 0.1, "source": "TEST"})
+
+    sig_1h = TradingSignal(
+        direction="BUY", entry=2636.1, stop_loss=2630.0, take_profit=2654.4, rr_ratio=3.0,
+        win_probability=31.0, timeframe="1H + 4H EMA50",
+        strategy_name=scan_runner.GOLD_SR_FLIP_STRATEGY_NAME, candle_ts="2026-12-15 11:00:00",
+        symbol="XAU/USD", decimals=2, order_type="MARKET",
+    )
+    sig_15m = TradingSignal(
+        direction="BUY", entry=2636.1, stop_loss=2631.1, take_profit=2648.6, rr_ratio=2.5,
+        win_probability=32.0, timeframe="15M + 4H EMA50",
+        strategy_name=scan_runner.GOLD_MOM15_STRATEGY_NAME, candle_ts="2026-12-15 11:45:00",
+        symbol="XAU/USD", decimals=2, order_type="MARKET",
+    )
+    monkeypatch.setattr(scan_runner, "scan_gold_sr_flip_1h", lambda **kw: ([sig_1h], "ok"))
+    monkeypatch.setattr(scan_runner, "scan_gold_mom_15m", lambda **kw: ([sig_15m], "ok"))
+
+    sent = []
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_scan_inline_keyboard.return_value = {}
+    bot.get_main_keyboard.return_value = {}
+    bot.send_message.side_effect = lambda msg, **kw: sent.append(msg) or True
+
+    scan_runner.run_gold_pb_scan(bot, is_manual=False, now=now_utc)
+    assert len(sent) == 2
+    assert any("S/R Flip" in m for m in sent)
+    assert any("پولبک مومنتوم طلا" in m for m in sent)
+
+    hist = json.loads((tmp_path / "xauusd_history.json").read_text(encoding="utf-8"))
+    assert all(r["order_type"] == "MARKET" and r["intraday_flat"] is False for r in hist)
+
+    # Next scan: same engines already have OPEN trades -> must not duplicate!
+    sent.clear()
+    sig_15m_next = TradingSignal(
+        direction="SELL", entry=2635.9, stop_loss=2640.9, take_profit=2623.4, rr_ratio=2.5,
+        win_probability=32.0, timeframe="15M + 4H EMA50",
+        strategy_name=scan_runner.GOLD_MOM15_STRATEGY_NAME, candle_ts="2026-12-15 12:00:00",
+        symbol="XAU/USD", decimals=2, order_type="MARKET",
+    )
+    monkeypatch.setattr(scan_runner, "scan_gold_sr_flip_1h", lambda **kw: ([], "wait"))
+    monkeypatch.setattr(scan_runner, "scan_gold_mom_15m", lambda **kw: ([sig_15m_next], "ok"))
+    scan_runner.run_gold_pb_scan(bot, is_manual=False, now=now_utc + timedelta(minutes=15))
+    assert sent == []

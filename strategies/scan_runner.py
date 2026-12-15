@@ -25,8 +25,10 @@ from config import (
     ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
+    ENABLE_GOLD_MOM15_SIGNALS,
     ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
+    ENABLE_GOLD_SR_FLIP_SIGNALS,
     GEMINI_API_KEY,
     EURUSD_DAILY_MAX_LOSS_R,
     EURUSD_DECIMALS,
@@ -45,6 +47,7 @@ from config import (
     GBPUSD_PIP,
     GBPUSD_STATE_FILE,
     GBPUSD_STRATEGY_NAME,
+    GOLD_MOM15_STRATEGY_NAME,
     GOLD_PB_COMMISSION_USD,
     GOLD_PB_DAILY_MAX_LOSS_R,
     GOLD_PB_DECIMALS,
@@ -55,6 +58,7 @@ from config import (
     GOLD_PB_NEWS_BEFORE_MIN,
     GOLD_PB_STATE_FILE,
     GOLD_PB_STRATEGY_NAME,
+    GOLD_SR_FLIP_STRATEGY_NAME,
     TIMEZONE,
 )
 from data.eurusd import (
@@ -112,6 +116,12 @@ from strategies.gold_pb_engine import (
     can_send_gold_pb_signal,
     record_gold_pb_signal,
     scan_gold_pb_engine,
+)
+from strategies.gold_sr_flip_engine import (
+    can_send_gold_v2_signal,
+    record_gold_v2_signal,
+    scan_gold_mom_15m,
+    scan_gold_sr_flip_1h,
 )
 from data.dashboard_export import (
     _evaluate_open_signals,
@@ -1230,24 +1240,78 @@ def run_gold_pb_scan(
 
     htf_bias = "NEUTRAL"
     htf_text = f"{GOLD_PB_STRATEGY_NAME} (RR 1:2)"
-    if not ENABLE_GOLD_PB_SIGNALS:
-        candidates, reason = [], "سیگنال‌دهی طلا (PB_LIMIT_EUR25) غیرفعال است"
+    candidates = []
+    any_gold_enabled = ENABLE_GOLD_PB_SIGNALS or ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS
+    if not any_gold_enabled:
+        reason = "سیگنال‌دهی طلا غیرفعال است"
     elif risk_info.get("blocked"):
-        candidates, reason = [], f"ورود مسدود شد: {risk_info['block_reason']}"
-        logger.info(f"Gold PB blocked by risk guard: {risk_info['block_reason']}")
+        reason = f"ورود مسدود شد: {risk_info['block_reason']}"
+        logger.info(f"Gold engines blocked by risk guard: {risk_info['block_reason']}")
     else:
-        try:
-            eur_df1h = calculate_indicators(get_eurusd_1h())
-        except Exception as eur_exc:
-            logger.warning(f"Gold PB EUR/USD 1H fetch warning: {eur_exc}")
-            eur_df1h = None
-        candidates, htf_text, reason = scan_gold_pb_engine(
-            df15m=df15m,
-            df1h=df1h,
-            eur_df1h=eur_df1h,
-            live_price=float(price["price"]),
-            now_utc=now_utc,
-        )
+        reason_parts = []
+        if ENABLE_GOLD_PB_SIGNALS:
+            try:
+                eur_df1h = calculate_indicators(get_eurusd_1h())
+            except Exception as eur_exc:
+                logger.warning(f"Gold PB EUR/USD 1H fetch warning: {eur_exc}")
+                eur_df1h = None
+            pb_cands, htf_text, pb_reason = scan_gold_pb_engine(
+                df15m=df15m,
+                df1h=df1h,
+                eur_df1h=eur_df1h,
+                live_price=float(price["price"]),
+                now_utc=now_utc,
+            )
+            candidates.extend(pb_cands)
+            if pb_reason:
+                reason_parts.append(pb_reason)
+
+        df4h = None
+        if ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS:
+            try:
+                df4h = calculate_indicators(get_gold_4h())
+            except Exception as g4_exc:
+                logger.warning(f"Gold 4H fetch warning (resampling 1H fallback): {g4_exc}")
+                try:
+                    df4h = calculate_indicators(resample_ohlcv(df1h, "4h"))
+                except Exception:
+                    df4h = None
+
+        if ENABLE_GOLD_SR_FLIP_SIGNALS:
+            try:
+                sr_cands, sr_reason = scan_gold_sr_flip_1h(
+                    df1h=df1h,
+                    df4h=df4h,
+                    live_price=float(price["price"]),
+                    now_utc=now_utc,
+                    bid_price=price.get("bid"),
+                    ask_price=price.get("ask"),
+                )
+                candidates.extend(sr_cands)
+                if sr_reason:
+                    reason_parts.append(sr_reason)
+            except Exception as sr_exc:
+                logger.warning(f"Gold S/R Flip 1H scan warning: {sr_exc}")
+
+        if ENABLE_GOLD_MOM15_SIGNALS:
+            try:
+                spread_val = float(risk_info.get("spread") or 0.20)
+                m15_cands, m15_reason = scan_gold_mom_15m(
+                    df15m=df15m,
+                    df4h=df4h,
+                    live_price=float(price["price"]),
+                    now_utc=now_utc,
+                    bid_price=price.get("bid"),
+                    ask_price=price.get("ask"),
+                    spread_usd=spread_val,
+                )
+                candidates.extend(m15_cands)
+                if m15_reason:
+                    reason_parts.append(m15_reason)
+            except Exception as m15_exc:
+                logger.warning(f"Gold Momentum 15M scan warning: {m15_exc}")
+
+        reason = " | ".join(reason_parts) if reason_parts else "منتظر ستاپ طلا"
         if candidates:
             htf_bias = "BULLISH" if candidates[0].direction == "BUY" else "BEARISH"
         elif "صعودی" in htf_text:
@@ -1266,13 +1330,12 @@ def run_gold_pb_scan(
             except Exception as e:
                 logger.warning(f"Gold PB evaluate warning: {e}")
 
-        has_open = any(r.get("auto_outcome", "OPEN") == "OPEN" for r in history)
         daily_blocked = False
         try:
             guard = assess_eurusd_portfolio_guard(
                 history,
                 now_utc=now_utc,
-                max_same_dir_open=1,
+                max_same_dir_open=3,
                 max_daily_loss_r=GOLD_PB_DAILY_MAX_LOSS_R,
                 symbol="XAU/USD",
                 commission_pips=GOLD_PB_COMMISSION_USD,
@@ -1288,13 +1351,26 @@ def run_gold_pb_scan(
             logger.warning(f"Gold PB guard check warning (non-fatal): {e}")
 
         new_records: list = []
+        emitted_engines: set = set()
         for sig in candidates:
-            same_bar = bool(sig.candle_ts and state.get("last_engine_bar", {}).get(sig.strategy_name) == sig.candle_ts)
+            strat_name = sig.strategy_name or GOLD_PB_STRATEGY_NAME
+            if strat_name in emitted_engines:
+                continue
+            is_v2_engine = strat_name in (GOLD_SR_FLIP_STRATEGY_NAME, GOLD_MOM15_STRATEGY_NAME)
+            engine_has_open = any(
+                r.get("auto_outcome", "OPEN") == "OPEN"
+                and (r.get("strategy_name") or GOLD_PB_STRATEGY_NAME) == strat_name
+                for r in history
+            )
+            same_bar = bool(sig.candle_ts and state.get("last_engine_bar", {}).get(strat_name) == sig.candle_ts)
             if is_manual:
                 allowed = not same_bar
                 skip_msg = f"تکراری برای کندل {sig.candle_ts}" if same_bar else ""
-            elif has_open:
-                allowed, skip_msg = False, "یک پوزیشن/سفارش لیمیت باز طلا فعال است"
+            elif engine_has_open:
+                allowed, skip_msg = False, f"یک پوزیشن/سفارش باز برای {strat_name} فعال است"
+            elif is_v2_engine:
+                cd_min = 60 if strat_name == GOLD_SR_FLIP_STRATEGY_NAME else 15
+                allowed, skip_msg = can_send_gold_v2_signal(sig, state, now_utc=now_utc, cooldown_minutes=cd_min)
             else:
                 allowed, skip_msg = can_send_gold_pb_signal(sig, state, now_utc=now_utc)
 
@@ -1303,8 +1379,9 @@ def run_gold_pb_scan(
                     preview = "📋 پیش‌نمایش اسکن دستی (قبلاً ثبت شده)\n━━━━━━━━━━━━━━\n" + format_signal(sig, price, risk_info=risk_info)
                     bot.send_message(preview, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id)
                     sent_any = True
-                    break
-                logger.info(f"Skipped XAU/USD {sig.direction}: {skip_msg}")
+                    emitted_engines.add(strat_name)
+                    continue
+                logger.info(f"Skipped XAU/USD {strat_name} {sig.direction}: {skip_msg}")
                 continue
 
             next_num = int(state.get("last_signal_num", 0)) + 1
@@ -1312,23 +1389,25 @@ def run_gold_pb_scan(
             msg = format_signal(sig, price, risk_info=risk_info)
             if bot.send_message(msg, reply_markup=bot.get_scan_inline_keyboard(), chat_id=target_chat_id if is_manual else None):
                 state["last_signal_num"] = next_num
-                record_gold_pb_signal(sig, state, now_utc=now_utc)
+                if is_v2_engine:
+                    record_gold_v2_signal(sig, state, now_utc=now_utc)
+                else:
+                    record_gold_pb_signal(sig, state, now_utc=now_utc)
                 ts_iso = ref_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-                exp_iso = (ref_utc + timedelta(minutes=GOLD_PB_MAX_WAIT_MIN)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                order_type = str(getattr(sig, "order_type", "MARKET") or "MARKET").upper()
+                is_limit = order_type == "LIMIT"
                 spread_usd = round(abs(float(price.get("ask") or price["price"]) - float(price.get("bid") or price["price"])), 2)
                 rec = {
-                    "id": hashlib.sha1(f"XAU/USD|{sig.candle_ts}|{sig.direction}|{sig.entry}".encode()).hexdigest()[:12],
+                    "id": hashlib.sha1(f"XAU/USD|{strat_name}|{sig.candle_ts}|{sig.direction}|{sig.entry}".encode()).hexdigest()[:12],
                     "symbol": "XAU/USD",
                     "decimals": GOLD_PB_DECIMALS,
                     "signal_num": next_num,
                     "timestamp_utc": ts_iso,
                     "timestamp_tehran": ref_utc.astimezone(TIMEZONE).strftime("%Y-%m-%d %H:%M"),
-                    "strategy_name": sig.strategy_name,
+                    "strategy_name": strat_name,
                     "timeframe": sig.timeframe,
-                    "order_type": "LIMIT",
-                    "limit_status": "PENDING",
-                    "expires_utc": exp_iso,
-                    "intraday_flat": True,
+                    "order_type": order_type,
+                    "intraday_flat": is_limit,
                     "direction": sig.direction,
                     "entry": sig.entry,
                     "stop_loss": sig.stop_loss,
@@ -1340,15 +1419,18 @@ def run_gold_pb_scan(
                     "auto_outcome": "OPEN",
                     "spread_pips": spread_usd,
                 }
+                if is_limit:
+                    exp_iso = (ref_utc + timedelta(minutes=GOLD_PB_MAX_WAIT_MIN)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    rec["limit_status"] = "PENDING"
+                    rec["expires_utc"] = exp_iso
                 history.insert(0, rec)
                 new_records.append(rec)
-                has_open = True
+                emitted_engines.add(strat_name)
                 sent_any = True
                 logger.info(
-                    f"XAU/USD Limit Signal triggered: #{next_num} {sig.direction} LIMIT={sig.entry} "
+                    f"XAU/USD Signal triggered: #{next_num} [{strat_name}] {sig.direction} {order_type}={sig.entry} "
                     f"TP={sig.take_profit} SL={sig.stop_loss}"
                 )
-                break
 
         save_state(state, GOLD_PB_STATE_FILE)
         _save_collection_with_mongo(GOLD_PB_HISTORY_FILE, "xauusd_signals", history)

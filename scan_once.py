@@ -27,8 +27,10 @@ from config import (
     ENABLE_AI_SIGNALS,
     ENABLE_EURUSD_SIGNALS,
     ENABLE_GBPUSD_SIGNALS,
+    ENABLE_GOLD_MOM15_SIGNALS,
     ENABLE_GOLD_PB_SIGNALS,
     ENABLE_GOLD_SIGNALS,
+    ENABLE_GOLD_SR_FLIP_SIGNALS,
     EURUSD_DECIMALS,
     EURUSD_STATE_FILE,
     GBPUSD_STRATEGY_NAME,
@@ -140,7 +142,7 @@ def _build_extra_report_sections(
         logger.warning(f"BTCUSD report stats error: {e}")
 
     xau_sigs = hist.get("xauusd_signals", []) or []
-    if ENABLE_GOLD_PB_SIGNALS or xau_sigs:
+    if ENABLE_GOLD_PB_SIGNALS or ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS or xau_sigs:
         xau_df5m = None
         if any(r.get("auto_outcome", "OPEN") == "OPEN" for r in xau_sigs):
             try:
@@ -346,7 +348,7 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> bool:
         run_btc_sweep_scan(bot, is_manual=False, now=now)
     except Exception as e:
         logger.warning(f"BTC sweep auto scan warning (non-fatal): {e}")
-    if ENABLE_GOLD_PB_SIGNALS:
+    if ENABLE_GOLD_PB_SIGNALS or ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS:
         try:
             run_gold_pb_scan(bot, is_manual=False, now=now)
         except Exception as e:
@@ -442,7 +444,7 @@ def main():
             run_btc_sweep_scan(bot, is_manual=args.manual)
         except Exception as e:
             logger.warning(f"BTC sweep scan warning (non-fatal): {e}")
-        if ENABLE_GOLD_PB_SIGNALS:
+        if ENABLE_GOLD_PB_SIGNALS or ENABLE_GOLD_SR_FLIP_SIGNALS or ENABLE_GOLD_MOM15_SIGNALS:
             try:
                 run_gold_pb_scan(bot, is_manual=args.manual)
             except Exception as e:

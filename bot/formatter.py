@@ -76,6 +76,13 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
 
     sig_num = getattr(sig, "signal_num", None)
     symbol_line = f"💱 نماد معاملاتی: {sym} | سیگنال #{sig_num}" if sig_num is not None else f"💱 نماد معاملاتی: {sym}"
+    strat_name = _clean_md_text(getattr(sig, "strategy_name", "") or "")
+    tf_name = _clean_md_text(getattr(sig, "timeframe", "") or "")
+    strategy_line = (
+        f"\n📌 استراتژی: {strat_name} ({tf_name})"
+        if (strat_name and tf_name)
+        else (f"\n📌 استراتژی: {strat_name}" if strat_name else "")
+    )
 
     warnings = []
     if risk_info:
@@ -99,7 +106,8 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: dict | None
     return (
         f"{header_line}"
         f"{_DIVIDER}\n"
-        f"{symbol_line}\n"
+        f"{symbol_line}"
+        f"{strategy_line}\n"
         f"{dir_emoji} جهت معامله: {dir_text}\n"
         f"{_DIVIDER}\n"
         f"💰 قیمت لحظه‌ای: {_format_price(float(market_price['price']), decimals, is_fx)}\n"

@@ -71,6 +71,21 @@ GOLD_PB_NEWS_AFTER_MIN     = 15
 GOLD_PB_STATE_FILE         = "state_xauusd.json"
 GOLD_PB_HISTORY_FILE       = "xauusd_history.json"
 
+# ===== Gold Trendo-Verified Engines: Candidate #1 (1H S/R Flip + 4H EMA50) & Candidate #2 (15M Momentum PB) =====
+ENABLE_GOLD_SR_FLIP_SIGNALS = os.getenv("ENABLE_GOLD_SR_FLIP_SIGNALS", "true").strip().lower() in (
+    "1", "true", "yes", "on"
+)
+GOLD_SR_FLIP_STRATEGY_NAME  = "شکست و پولبک S/R Flip طلا (1H)"
+GOLD_SR_FLIP_RR_RATIO       = 3.0
+GOLD_SR_FLIP_MIN_ADX        = 20.0
+
+ENABLE_GOLD_MOM15_SIGNALS   = os.getenv("ENABLE_GOLD_MOM15_SIGNALS", "true").strip().lower() in (
+    "1", "true", "yes", "on"
+)
+GOLD_MOM15_STRATEGY_NAME    = "پولبک مومنتوم طلا (15M)"
+GOLD_MOM15_RR_RATIO         = 2.5
+GOLD_MOM15_MIN_ADX          = 20.0
+
 # ===== EUR/USD (Trendo ECN calibrated) =====
 EURUSD_BROKER_NAME         = "Trendo ECN"
 EURUSD_SYMBOL              = "PEPPERSTONE:EURUSD"
